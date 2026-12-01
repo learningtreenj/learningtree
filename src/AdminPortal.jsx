@@ -282,6 +282,27 @@ function TextEdit({ value, onSave, onCancel, disabled, style }) {
   )
 }
 
+// Email an evaluator that their evaluation was cancelled ('removed'), went to someone else
+// ('reassigned') or that the whole case was withdrawn ('case_deleted'). Call it AFTER the change
+// succeeds, with the assignment as it was before. Skipped for work already submitted or declined.
+// Best-effort: returns the address it went to, or null.
+async function notifyCancelled(a, reason, kase) {
+  if (!a?.contractor_id) return null
+  if ((a.status || '').toLowerCase() === 'submitted' || a.submitted_at) return null
+  if ((a.acceptance_status || '').toLowerCase() === 'declined') return null
+  const c = kase || a.Cases || {}
+  try {
+    const { data } = await supabase.functions.invoke('notify-assignment-cancelled', {
+      body: {
+        reason, contractor_id: a.contractor_id,
+        assignment_id: reason === 'reassigned' ? a.id : null,   // removed/deleted rows no longer exist
+        case_number: c.case_number, student_name: c.Student_name, district: c.School_district, eval_type: a.eval_type,
+      },
+    })
+    return data?.success && data.sent_to ? data.sent_to : null
+  } catch { return null }
+}
+
 // Age in whole years on a given date (default today). Null without a DOB.
 function ageOn(dob, onDate) {
   if (!dob) return null
@@ -1287,6 +1308,8 @@ function CaseList({ cases, assignments, contractors = [], evalRules = [], earnin
       if (em?.success && em.sent_to) text = `Reassigned — notification emailed to ${em.sent_to}.`
       else if (em?.skipped_no_email) text = 'Reassigned. New contractor has no email on file, so no notice was sent.'
     } catch { /* email is best-effort */ }
+    const old = await notifyCancelled(a, 'reassigned')
+    if (old) text += ` The previous evaluator (${old}) was told it was reassigned.`
     setReassignId(null); setRowMsg({ kind: 'success', text }); onChanged && onChanged(); setRowBusy(false)
   }
 
@@ -1294,7 +1317,8 @@ function CaseList({ cases, assignments, contractors = [], evalRules = [], earnin
     setRowBusy(true); setRowMsg(null)
     const { error } = await supabase.rpc('admin_delete_assignment', { p_assignment_id: a.id })
     if (error) { setRowMsg({ kind: 'danger', text: error.message }); setRowBusy(false); return }
-    setConfirmRemoveId(null); setRowMsg({ kind: 'success', text: 'Assignment removed.' }); onChanged && onChanged(); setRowBusy(false)
+    const sent = await notifyCancelled(a, 'removed')
+    setConfirmRemoveId(null); setRowMsg({ kind: 'success', text: `Assignment removed.${sent ? ` Cancellation emailed to ${sent}.` : ''}` }); onChanged && onChanged(); setRowBusy(false)
   }
 
   // Remove an unassigned/mistaken evaluation type from the case's requested list
@@ -1349,15 +1373,18 @@ function CaseList({ cases, assignments, contractors = [], evalRules = [], earnin
     if (error) { setRowMsg({ kind: 'danger', text: error.message }); setRowBusy(false); return }
     let text = 'Assignment reassigned.'
     try { const { data: em } = await supabase.functions.invoke('notify-assignment', { body: { assignment_id: a.id } }); if (em?.success && em.sent_to) text = `Reassigned — emailed ${em.sent_to}.` } catch { /* email best-effort */ }
+    const old = await notifyCancelled(a, 'reassigned')
+    if (old) text += ` Previous evaluator (${old}) told it was reassigned.`
     setEditCell(null); setRowMsg({ kind: 'success', text }); onChanged && onChanged(); setRowBusy(false)
   }
 
   async function removeInline(a) {
-    if (!window.confirm(`Remove ${a.Contractors?.name || 'this evaluator'} from ${a.eval_type || 'this evaluation'}? Deletes just this assignment, not the case.`)) return
+    if (!window.confirm(`Remove ${a.Contractors?.name || 'this evaluator'} from ${a.eval_type || 'this evaluation'}? Deletes just this assignment, not the case, and emails them that it's cancelled.`)) return
     setRowBusy(true); setRowMsg(null)
     const { error } = await supabase.rpc('admin_delete_assignment', { p_assignment_id: a.id })
     if (error) { setRowMsg({ kind: 'danger', text: error.message }); setRowBusy(false); return }
-    setEditCell(null); setRowMsg({ kind: 'success', text: 'Assignment removed.' }); onChanged && onChanged(); setRowBusy(false)
+    const sent = await notifyCancelled(a, 'removed')
+    setEditCell(null); setRowMsg({ kind: 'success', text: `Assignment removed.${sent ? ` Cancellation emailed to ${sent}.` : ''}` }); onChanged && onChanged(); setRowBusy(false)
   }
 
   async function assignInline(caseRow, evalToken, toId) {
@@ -1681,6 +1708,7 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
   const [busy, setBusy] = useState(false)
   const [editing, setEditing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [notifyOnDelete, setNotifyOnDelete] = useState(true)
   const [editAsgId, setEditAsgId] = useState(null)   // assignment being reassigned
   const [reassignTo, setReassignTo] = useState('')
   const [confirmRemoveId, setConfirmRemoveId] = useState(null)
@@ -1886,9 +1914,11 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
 
   async function deleteCase() {
     setBusy(true); setMsg(null)
+    const snapshot = [...assignments]   // who was on the case, before it's gone
     const { error } = await supabase.rpc('admin_delete_case', { p_case_id: c.id })
+    if (error) { setBusy(false); setMsg({ kind: 'danger', text: error.message }); setConfirmDelete(false); return }
+    if (notifyOnDelete) await Promise.all(snapshot.map(a => notifyCancelled(a, 'case_deleted', c)))
     setBusy(false)
-    if (error) { setMsg({ kind: 'danger', text: error.message }); setConfirmDelete(false); return }
     onChanged()
     onBack()   // case is gone — return to the list
   }
@@ -1978,6 +2008,8 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
       if (em?.success && em.sent_to) text = `Reassigned — notification emailed to ${em.sent_to}.`
       else if (em?.skipped_no_email) text = 'Reassigned. New contractor has no email on file, so no notice was sent.'
     } catch { /* email is best-effort */ }
+    const old = await notifyCancelled(a, 'reassigned', c)
+    if (old) text += ` The previous evaluator (${old}) was told it was reassigned.`
     setEditAsgId(null); setMsg({ kind: 'success', text }); onChanged(); setBusy(false)
   }
 
@@ -1985,7 +2017,8 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
     setBusy(true); setMsg(null)
     const { error } = await supabase.rpc('admin_delete_assignment', { p_assignment_id: a.id })
     if (error) { setMsg({ kind: 'danger', text: error.message }); setBusy(false); return }
-    setConfirmRemoveId(null); setMsg({ kind: 'success', text: 'Assignment removed from this case.' }); onChanged(); setBusy(false)
+    const sent = await notifyCancelled(a, 'removed', c)
+    setConfirmRemoveId(null); setMsg({ kind: 'success', text: `Assignment removed from this case.${sent ? ` Cancellation emailed to ${sent}.` : ''}` }); onChanged(); setBusy(false)
   }
 
   async function uploadReferral(file) {
@@ -2012,6 +2045,12 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
       {confirmDelete && (
         <div className="alert alert-danger" style={{ flexDirection: 'column', gap: 8 }}>
           <div><strong>⚠️ Delete case {c.case_number || c.id}?</strong> This permanently removes the case and its {assignments.length} assignment{assignments.length === 1 ? '' : 's'} (plus any reviews, earnings, and invoices for it). This cannot be undone.</div>
+          {assignments.some(a => a.contractor_id && !a.submitted_at && (a.status || '').toLowerCase() !== 'submitted' && (a.acceptance_status || '').toLowerCase() !== 'declined') && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 400 }}>
+              <input type="checkbox" checked={notifyOnDelete} onChange={e => setNotifyOnDelete(e.target.checked)} style={{ width: 'auto' }} />
+              Email the assigned evaluators that the case is cancelled (untick for a duplicate or test case)
+            </label>
+          )}
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn btn-danger btn-sm" disabled={busy} onClick={deleteCase}>Yes, delete permanently</button>
             <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</button>
@@ -2289,7 +2328,7 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
                         <tr>
                           <td colSpan={9} style={{ background: 'var(--red-bg)' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <span style={{ fontSize: 13, color: 'var(--red)' }}>Remove <strong>{a.eval_type || 'this evaluation'}</strong>{a.Contractors?.name ? ` — ${a.Contractors.name}` : ''} from this case? This deletes just this assignment (and its review/earning), not the case.</span>
+                              <span style={{ fontSize: 13, color: 'var(--red)' }}>Remove <strong>{a.eval_type || 'this evaluation'}</strong>{a.Contractors?.name ? ` — ${a.Contractors.name}` : ''} from this case? This deletes just this assignment (and its review/earning), not the case{a.submitted_at || (a.status || '').toLowerCase() === 'submitted' ? '' : ', and emails the evaluator that it’s cancelled'}.</span>
                               <button className="btn btn-danger btn-sm" disabled={busy} onClick={() => removeAssignment(a)}>Yes, remove</button>
                               <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setConfirmRemoveId(null)}>Cancel</button>
                             </div>
@@ -3988,7 +4027,18 @@ function InterpreterRequests({ contractors }) {
         body: `The office has cancelled this interpreting request (${whenText(r)}). No action is needed.`,
         details: { request_id: r.id },
       })
-      setMsg({ kind: 'info', text: `Request cancelled — ${r.Contractors?.name || 'the translator'} has been notified.` })
+      // Email them too (the in-portal notice is easy to miss).
+      try {
+        await supabase.functions.invoke('notify-assignment-cancelled', {
+          body: {
+            reason: 'interpreter', contractor_id: r.contractor_id,
+            district: r.school_district || null,
+            details: `Interpreting · ${r.school_district || r.location || ''} · ${fmtDate(r.appointment_date)}`,
+            extra_rows: [['When', whenText(r)], ...(r.location ? [['Location', r.location]] : []), ...(r.language ? [['Language', r.language]] : [])],
+          },
+        })
+      } catch { /* email best-effort */ }
+      setMsg({ kind: 'info', text: `Request cancelled — ${r.Contractors?.name || 'the translator'} has been notified in the portal and by email.` })
     }
     setConfirm(null); await load(); setBusy(false)
   }
@@ -4627,7 +4677,7 @@ function EmailLog({ emailLog, assignments, onChanged }) {
                     <td>{new Date(e.sent_at).toLocaleString()}</td>
                     <td>{e.sent_to}</td>
                     <td>{(e.email_type || '').replace(/_/g, ' ')}</td>
-                    <td>{a?.Cases?.case_number || '—'}</td>
+                    <td>{a?.Cases?.case_number || e.details || '—'}</td>
                     <td><Badge status={e.status === 'delivered' ? 'Completed' : e.status} /></td>
                   </tr>
                 )
