@@ -191,6 +191,15 @@ function caseDueSoon(c, asg) {
   const soon = d => { const n = daysLeft(d); return n !== null && n <= 7 }
   return soon(c.Report_Due_date) || (asg || []).some(a => (a.status || '').toLowerCase() !== 'submitted' && soon(a.report_due_date))
 }
+// Every report is in but the case hasn't been sent to the district yet — the admin's next step.
+function caseReadyToSend(c, asg) {
+  return caseStatusLabel(c, asg) === 'Report Received'
+}
+// The Cases page "Due Soon" chip (and the sidebar badge): cases due soon / overdue with reports
+// outstanding, plus cases whose reports are all in and are waiting to be sent to the district.
+function caseNeedsAction(c, asg) {
+  return caseDueSoon(c, asg) || caseReadyToSend(c, asg)
+}
 function caseStatusCls(label) {
   const l = (label || '').toLowerCase()
   if (l === 'complete') return 's-completed'          // green
@@ -357,11 +366,11 @@ export default function AdminPortal({ user }) {
   const dueThisWeek = openAssignments.filter(x => { const n = daysLeft(x.report_due_date); return n !== null && n <= 7 })
   const qaByAssignment = useMemo(() => new Map(qaReviews.map(q => [q.assignment_id, q])), [qaReviews])
   const awaitingQa = assignments.filter(a => a.submitted_at && qaByAssignment.get(a.id)?.qa_status !== 'approved')
-  // Sidebar "Cases" badge = number of CASES due soon / overdue (same list as the Due Soon chip).
+  // Sidebar "Cases" badge = number of cases in the Due Soon chip (due soon / overdue, or ready to send).
   const dueSoonCaseCount = useMemo(() => {
     const by = {}
     for (const a of assignments) { (by[a.case_id] = by[a.case_id] || []).push(a) }
-    return cases.filter(c => caseDueSoon(c, by[c.id] || [])).length
+    return cases.filter(c => caseNeedsAction(c, by[c.id] || [])).length
   }, [cases, assignments])
 
   const nav = [
@@ -1307,7 +1316,8 @@ function CaseList({ cases, assignments, contractors = [], evalRules = [], earnin
   }, [assignments])
 
   // Cases due soon / overdue — shown as the red counter on the "Due Soon" chip (and the sidebar).
-  const dueSoonCount = useMemo(() => cases.filter(c => caseDueSoon(c, byCase[c.id] || [])).length, [cases, byCase])
+  const dueSoonCount = useMemo(() => cases.filter(c => caseNeedsAction(c, byCase[c.id] || [])).length, [cases, byCase])
+  const readyCount = useMemo(() => cases.filter(c => caseReadyToSend(c, byCase[c.id] || [])).length, [cases, byCase])
 
   // Invoice Paid column: the date the district's payment was received, taken from the case's
   // invoice in Client Invoices (edited there). Falls back to the date typed on the Payroll ledger.
@@ -1444,7 +1454,7 @@ function CaseList({ cases, assignments, contractors = [], evalRules = [], earnin
     const done = caseStatusLabel(c, asg) === 'Complete'
     if (chip === 'active' && done) return false
     if (chip === 'completed' && !done) return false
-    if (chip === 'due' && !caseDueSoon(c, asg)) return false
+    if (chip === 'due' && !caseNeedsAction(c, asg)) return false
     const evalNames = (byCase[c.id] || []).map(a => `${a.eval_type || ''} ${a.Contractors?.name || ''}`).join(' ')
     const hay = `${c.case_number || ''} ${c.Student_name || ''} ${c.School_district || ''} ${c.evaluation_type || ''} ${evalNames}`.toLowerCase()
     return hay.includes(q.toLowerCase())
@@ -1521,7 +1531,7 @@ function CaseList({ cases, assignments, contractors = [], evalRules = [], earnin
               style={id === 'due' ? { position: 'relative', marginRight: dueSoonCount > 0 ? 6 : undefined } : undefined}>
               {label}
               {id === 'due' && dueSoonCount > 0 && (
-                <span title={`${dueSoonCount} case${dueSoonCount === 1 ? '' : 's'} due within 7 days or overdue — same number as the red badge next to "Cases" in the sidebar`}
+                <span title={`${dueSoonCount - readyCount} due within 7 days or overdue · ${readyCount} with all reports in, ready to send to the district — same number as the red badge next to "Cases" in the sidebar`}
                   style={{
                     position: 'absolute', top: -9, right: -9, minWidth: 19, height: 19, padding: '0 5px', boxSizing: 'border-box',
                     borderRadius: 10, background: '#e53935', color: '#fff', fontSize: 11, fontWeight: 700, lineHeight: '19px',
@@ -1628,7 +1638,10 @@ function CaseList({ cases, assignments, contractors = [], evalRules = [], earnin
                           onSave={v => saveDueDate(c, v)} onCancel={() => setEditDueId(null)} />
                       : <span className="tbl-link" title="Click to edit due date" onClick={() => setEditDueId(c.id)}>{fmtDate(c.Report_Due_date) || 'Set date'}</span>}
                   </td>
-                  <td><span className={`badge-s ${progress === 'Complete' ? 's-completed' : 's-drafting'}`}>{progress}</span></td>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    <span className={`badge-s ${progress === 'Complete' ? 's-completed' : 's-drafting'}`}>{progress}</span>
+                    {caseReadyToSend(c, asg) && <span className="badge-s s-pending" style={{ marginLeft: 4 }} title="All reports are in — send to the district, then mark the case complete">📤 Ready to send</span>}
+                  </td>
                   <td style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                     {(() => {
                       const p = paidInfo(c)
