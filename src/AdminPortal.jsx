@@ -10,7 +10,6 @@ import { scoreContractors, fieldMatches, evaluatorRuleInfo } from './smartAssign
 import { extractTextFromFile } from './extractDocumentText.js'
 import { exportCasesToExcel, exportPayrollToExcel, exportEvaluatorYearToExcel } from './exportExcel.js'
 import { zipSync } from 'fflate'
-import { OFFICE_NAME, WeekGrid, ResStatus, overlaps, fmtRange, fmtDay, mondayOf } from './OfficeSchedule.jsx'
 
 const EVAL_TYPES = ['Speech', 'Educational', 'Psych', 'Social', 'OT', 'PT']
 const CASE_STATUSES = ['Unassigned', 'Assigned', 'In Progress', 'Report Submitted', 'Pending Approval', 'Completed']
@@ -360,16 +359,9 @@ export default function AdminPortal({ user }) {
   const [contractorLang, setContractorLang] = useState(null) // language filter from dashboard click
   const [evalRules, setEvalRules] = useState([])              // office rules about evaluators (evaluator_rules)
   const [loading, setLoading] = useState(true)
-  const [officeRequested, setOfficeRequested] = useState(0)   // sidebar badge: office reservations awaiting approval
-
-  async function loadOfficeCount() {
-    const { count } = await supabase.from('office_reservations').select('id', { count: 'exact', head: true }).eq('status', 'requested')
-    setOfficeRequested(count || 0)
-  }
 
   async function load() {
     setLoading(true)
-    loadOfficeCount()
     const [c, a, k, i, q, e, b, m, r] = await Promise.all([
       fetchAll(() => supabase.from('Cases').select('*').order('id', { ascending: false })),
       fetchAll(() => supabase.from('Assignments').select('*, Contractors(identifier, name, current_rate, email), Cases(id, case_number, Student_name, School_district, Language, County, district_paid, district_payment_date, invoice_seq, Report_Due_date, sent_to_district_at)').order('report_due_date', { ascending: true, nullsFirst: false }).order('id')),
@@ -409,7 +401,6 @@ export default function AdminPortal({ user }) {
       { id: 'cases', icon: '📋', label: 'Cases', badge: dueSoonCaseCount || null },
       { id: 'contractors', icon: '👥', label: 'Contractors' },
       { id: 'interpreters', icon: '🗣️', label: 'Interpreters' },
-      { id: 'office', icon: '🏢', label: 'Office Reservations', badge: officeRequested || null },
     ]},
     { label: 'Documents & Finance', items: [
       { id: 'qa', icon: '🔍', label: 'Report Review', badge: awaitingQa.length || null },
@@ -423,7 +414,7 @@ export default function AdminPortal({ user }) {
     ]},
   ]
 
-  const titles = { dashboard: 'Dashboard', referral: 'New Referral Intake', cases: 'Cases', casedetail: 'Case Detail', contractors: 'Contractors', interpreters: 'Translators & Interpreters', office: 'Edison Office Reservations', qa: 'Report Review & QA', invoices: 'Client Invoices', payroll: 'Payroll & Payment Batches', rates: 'Language Rate Table', due: 'Due Date Monitor', emaillog: 'Email Log' }
+  const titles = { dashboard: 'Dashboard', referral: 'New Referral Intake', cases: 'Cases', casedetail: 'Case Detail', contractors: 'Contractors', interpreters: 'Translators & Interpreters', qa: 'Report Review & QA', invoices: 'Client Invoices', payroll: 'Payroll & Payment Batches', rates: 'Language Rate Table', due: 'Due Date Monitor', emaillog: 'Email Log' }
 
   return (
     <Shell brand="BEval Portal" sub="Admin / Coordinator"
@@ -443,14 +434,13 @@ export default function AdminPortal({ user }) {
       {screen === 'casedetail' && selectedCase && <CaseDetail caseRow={selectedCase} assignments={assignments.filter(a => a.case_id === selectedCase.id)}
         allAssignments={assignments} contractors={contractors} evalRules={evalRules} qaByAssignment={qaByAssignment} earnings={earnings} onBack={() => setScreen('cases')} onChanged={load} />}
       {screen === 'interpreters' && <InterpreterRequests contractors={contractors} />}
-      {screen === 'office' && <OfficeReservationsAdmin onChanged={loadOfficeCount} />}
       {screen === 'contractors' && <>
         <EvaluatorRules contractors={contractors} rules={evalRules} onChanged={load} />
         <ContractorList contractors={contractors} assignments={assignments} onChanged={load}
           languageFilter={contractorLang} onClearLanguageFilter={() => setContractorLang(null)} />
       </>}
       {screen === 'qa' && <QaQueue assignments={assignments} qaByAssignment={qaByAssignment} earnings={earnings} onChanged={load} />}
-      {screen === 'invoices' && <InvoiceList invoices={invoices} cases={cases} onChanged={load} />}
+      {screen === 'invoices' && <InvoiceList invoices={invoices} cases={cases} assignments={assignments} earnings={earnings} onChanged={load} />}
       {screen === 'payroll' && <Payroll assignments={assignments} earnings={earnings} batches={batches} contractors={contractors} onChanged={load}
         onOpenCase={id => { const c = cases.find(x => x.id === id); if (c) { setSelectedCase(c); setScreen('casedetail') } }} />}
       {screen === 'rates' && <RateTable />}
@@ -2790,7 +2780,7 @@ function ContractorList({ contractors, assignments, onChanged, languageFilter = 
   )
 }
 
-function InvoiceList({ invoices, cases, onChanged }) {
+function InvoiceList({ invoices, cases, assignments = [], earnings = [], onChanged }) {
   const [f, setF] = useState({ case_id: '', invoice_number: '', student_name: '', district_name: '', amount: '', issued_date: '', due_date: '', status: 'Draft' })
   const [msg, setMsg] = useState(null)
   const [editId, setEditId] = useState(null)
@@ -2807,17 +2797,48 @@ function InvoiceList({ invoices, cases, onChanged }) {
 
   const caseById = useMemo(() => new Map(cases.map(c => [c.id, c])), [cases])
 
+  // What the case's evaluators cost — the same figures Payroll pays: the recorded earning
+  // for each assignment, or the evaluator's current rate if nothing is recorded yet.
+  const costByCase = useMemo(() => {
+    const earningByAsg = new Map(earnings.map(e => [e.assignment_id, e]))
+    const m = new Map()
+    for (const a of assignments) {
+      if (a.case_id == null || a.contractor_id == null) continue
+      const e = earningByAsg.get(a.id)
+      const amount = e ? Number(e.amount || 0) : parseRate(a.Contractors?.current_rate)
+      const cur = m.get(a.case_id) || { total: 0, lines: [] }
+      cur.total += amount
+      cur.lines.push({ name: a.Contractors?.name || 'Evaluator', evalType: a.eval_type || '', amount, estimated: !e })
+      m.set(a.case_id, cur)
+    }
+    return m
+  }, [assignments, earnings])
+  // A case with more than one invoice (a re-issue) splits its evaluator cost by invoice amount.
+  const invoicedByCase = useMemo(() => {
+    const m = new Map()
+    for (const inv of invoices) if (inv.case_id != null) m.set(inv.case_id, (m.get(inv.case_id) || 0) + Number(inv.amount || 0))
+    return m
+  }, [invoices])
+
   // Invoice # / student / district fall back to the linked case for older rows
   // recorded before those columns existed.
   const mapped = useMemo(() => invoices.map(inv => {
     const c = inv.case_id ? caseById.get(inv.case_id) : null
+    const cost = inv.case_id != null ? costByCase.get(inv.case_id) : null
+    const caseTotal = invoicedByCase.get(inv.case_id) || 0
+    const share = cost ? (caseTotal > 0 ? Number(inv.amount || 0) / caseTotal : 1) : 0
+    const _cost = cost ? Math.round(cost.total * share) : null
     return {
       ...inv,
       _number: inv.invoice_number || (c?.invoice_seq ? `${c.case_number || c.id}-${c.invoice_seq}` : `—`),
       _student: inv.student_name || c?.Student_name || '—',
       _district: inv.district_name || c?.School_district || '',
+      _cost,
+      _net: _cost == null ? null : Number(inv.amount || 0) - _cost,
+      _costLines: cost?.lines || [],
+      _costSplit: cost && share < 1,
     }
-  }), [invoices, caseById])
+  }), [invoices, caseById, costByCase, invoicedByCase])
 
   // Distinct school districts across all invoices, for the filter dropdown.
   const districtOptions = useMemo(
@@ -2842,15 +2863,26 @@ function InvoiceList({ invoices, cases, onChanged }) {
     paid: [...new Set(mapped.map(r => ym(r.paid_date)).filter(Boolean))].sort().reverse(),
   }), [mapped])
 
-  // Payments received per month (by Paid On), for the YTD running totals.
+  // Payments received per month (by Paid On), gross and net of evaluator cost, for the YTD figures.
+  // An invoice with no case (off-cycle billing) has no evaluator cost on file, so it counts in full.
   const paidByMonth = useMemo(() => {
     const m = new Map()
-    for (const r of base) { const k = ym(r.paid_date); if (k) m.set(k, (m.get(k) || 0) + Number(r.amount || 0)) }
+    for (const r of base) {
+      const k = ym(r.paid_date)
+      if (!k) continue
+      const cur = m.get(k) || { gross: 0, net: 0 }
+      cur.gross += Number(r.amount || 0)
+      cur.net += Number(r.amount || 0) - (r._cost || 0)
+      m.set(k, cur)
+    }
     return m
   }, [base])
-  const paidYtdThrough = k => { let t = 0; for (const [mk, v] of paidByMonth) if (mk.slice(0, 4) === k.slice(0, 4) && mk <= k) t += v; return t }
+  const ytdThrough = (k, field) => { let t = 0; for (const [mk, v] of paidByMonth) if (mk.slice(0, 4) === k.slice(0, 4) && mk <= k) t += v[field]; return t }
+  const paidYtdThrough = k => ytdThrough(k, 'gross')
+  const netPaidYtdThrough = k => ytdThrough(k, 'net')
   const thisYear = todayISO().slice(0, 4)
   const paidYtd = paidYtdThrough(`${thisYear}-12`)
+  const netPaidYtd = netPaidYtdThrough(`${thisYear}-12`)
 
   const rows = useMemo(() => {
     return base.filter(r => {
@@ -2902,6 +2934,10 @@ function InvoiceList({ invoices, cases, onChanged }) {
       all: sum(() => true),
       outstanding: sum(r => (r.status || '').toLowerCase() !== 'paid'),
       overdue: sum(r => (r.status || '').toLowerCase() !== 'paid' && r.due_date && r.due_date < todayISO()),
+      // Profit only over invoices tied to a case (off-cycle invoices have no evaluator cost on file).
+      revenueWithCost: rows.filter(r => r._cost != null).reduce((t, r) => t + Number(r.amount || 0), 0),
+      cost: rows.reduce((t, r) => t + (r._cost || 0), 0),
+      net: rows.reduce((t, r) => t + (r._net || 0), 0),
     }
   }, [rows])
 
@@ -3066,28 +3102,42 @@ function InvoiceList({ invoices, cases, onChanged }) {
         <div style={{ display: 'flex', gap: 18, margin: '10px 0 4px', fontSize: 13, color: '#555', flexWrap: 'wrap' }}>
           <span style={{ color: '#15803d' }} title={`Sum of invoices whose Paid On date is in ${thisYear}${districtSel || q ? ' (within the current district / search filter)' : ''}`}>
             Paid YTD {thisYear} <strong>${paidYtd.toLocaleString()}</strong></span>
+          <span style={{ color: netPaidYtd >= 0 ? '#15803d' : 'var(--red)' }}
+            title={`Payments received in ${thisYear} minus what the evaluators on those cases are paid${districtSel || q ? ' (within the current district / search filter)' : ''}. Off-cycle invoices with no case count in full.`}>
+            Net Paid YTD <strong>{netPaidYtd < 0 ? '−' : ''}${Math.abs(netPaidYtd).toLocaleString()}</strong>
+            {paidYtd > 0 && <> ({Math.round(netPaidYtd / paidYtd * 100)}%)</>}</span>
           <span>{monthSel || payFilter !== 'all' ? 'Shown' : 'Total'} <strong>${totals.all.toLocaleString()}</strong></span>
           <span>Outstanding <strong>${totals.outstanding.toLocaleString()}</strong></span>
           {totals.overdue > 0 && <span style={{ color: '#b45309' }}>Overdue <strong>${totals.overdue.toLocaleString()}</strong></span>}
         </div>
+        <div style={{ display: 'flex', gap: 18, margin: '0 0 6px', fontSize: 13, color: '#555', flexWrap: 'wrap' }}
+          title="For the invoices shown: what the districts are billed, what the evaluators on those cases are paid, and the difference">
+          <span>Revenue <strong>${totals.revenueWithCost.toLocaleString()}</strong></span>
+          <span>Evaluator cost <strong>${totals.cost.toLocaleString()}</strong></span>
+          <span style={{ color: totals.net >= 0 ? '#15803d' : 'var(--red)' }}>Net profit <strong>${totals.net.toLocaleString()}</strong>
+            {totals.revenueWithCost > 0 && <> ({Math.round(totals.net / totals.revenueWithCost * 100)}%)</>}</span>
+        </div>
         {msg && <div className={`alert alert-${msg.kind}`}>{msg.text}</div>}
         <div className="tbl-wrap">
           <table>
-            <thead><tr><th style={{ whiteSpace: 'nowrap', minWidth: 120 }}>Invoice #</th><th>Student</th><th>District</th><th>Amount</th><th>Issued</th><th>Status</th>
+            <thead><tr><th style={{ whiteSpace: 'nowrap', minWidth: 120 }}>Invoice #</th><th>Student</th><th>District</th><th>Amount</th>
+              <th style={{ whiteSpace: 'nowrap' }} title="What the evaluators on this case are paid (from Payroll)">Eval Cost</th>
+              <th style={{ whiteSpace: 'nowrap' }} title="Amount minus evaluator cost">Net</th><th>Issued</th><th>Status</th>
               <th style={{ whiteSpace: 'nowrap', cursor: 'pointer', userSelect: 'none' }} title="Click to sort by the date payment was received"
                 onClick={() => setSortBy(s => s === 'paid_asc' ? 'paid_desc' : s === 'paid_desc' ? 'issued' : 'paid_asc')}>
                 Paid On {sortBy === 'paid_asc' ? '▲' : sortBy === 'paid_desc' ? '▼' : <span style={{ color: '#c9ccd1' }}>⇅</span>}
               </th><th></th></tr></thead>
             <tbody>
-              {rows.length === 0 && <tr><td colSpan={8} style={{ color: '#888' }}>{invoices.length === 0 ? 'No invoices yet — one is recorded automatically when every report on a case is approved in QA.' : 'No invoices match that search.'}</td></tr>}
+              {rows.length === 0 && <tr><td colSpan={10} style={{ color: '#888' }}>{invoices.length === 0 ? 'No invoices yet — one is recorded automatically when every report on a case is approved in QA.' : 'No invoices match that search.'}</td></tr>}
               {groups.map(g => (
                 <Fragment key={`g-${g.key || 'none'}`}>
                   <tr>
-                    <td colSpan={8} style={{ background: '#f3f5f9', fontWeight: 700, fontSize: 12, color: '#334', padding: '6px 10px' }}>
+                    <td colSpan={10} style={{ background: '#f3f5f9', fontWeight: 700, fontSize: 12, color: '#334', padding: '6px 10px' }}>
                       {g.key ? `${groupBasis === 'paid' ? 'Paid in ' : 'Issued in '}${monthLabel(g.key)}` : (groupBasis === 'paid' ? 'No payment date yet' : 'No issue date')}
                       <span style={{ fontWeight: 400, color: '#667', marginLeft: 10 }}>
                         {g.items.length} invoice{g.items.length === 1 ? '' : 's'} · ${g.total.toLocaleString()}
-                        {groupBasis === 'paid' && g.key && <> · <span style={{ color: '#15803d', fontWeight: 600 }}>Paid YTD through {monthLabel(g.key).split(' ')[0]}: ${paidYtdThrough(g.key).toLocaleString()}</span></>}
+                        {` · net $${g.items.reduce((t, r) => t + (r._net ?? 0), 0).toLocaleString()}`}
+                        {groupBasis === 'paid' && g.key && <> · <span style={{ color: '#15803d', fontWeight: 600 }}>Paid YTD through {monthLabel(g.key).split(' ')[0]}: ${paidYtdThrough(g.key).toLocaleString()} (net ${netPaidYtdThrough(g.key).toLocaleString()})</span></>}
                       </span>
                     </td>
                   </tr>
@@ -3097,6 +3147,7 @@ function InvoiceList({ invoices, cases, onChanged }) {
                   <td><input value={edit.student_name} onChange={e => setEdit(p => ({ ...p, student_name: e.target.value }))} style={{ width: 130 }} /></td>
                   <td><input value={edit.district_name} onChange={e => setEdit(p => ({ ...p, district_name: e.target.value }))} style={{ width: 130 }} /></td>
                   <td><input type="number" value={edit.amount} onChange={e => setEdit(p => ({ ...p, amount: e.target.value }))} style={{ width: 90 }} /></td>
+                  <td /><td />
                   <td><input type="date" value={edit.issued_date} onChange={e => setEdit(p => ({ ...p, issued_date: e.target.value }))} /></td>
                   <td>
                     <select value={edit.status} onChange={e => setEdit(p => ({ ...p, status: e.target.value }))}>
@@ -3125,6 +3176,17 @@ function InvoiceList({ invoices, cases, onChanged }) {
                     <td>{inv._student}</td>
                     <td>{inv.district_name || '—'}</td>
                     <td style={{ fontVariantNumeric: 'tabular-nums' }}>${Number(inv.amount || 0).toLocaleString()}</td>
+                    <td style={{ fontVariantNumeric: 'tabular-nums', color: '#666' }}
+                      title={inv._costLines.length
+                        ? inv._costLines.map(l => `${l.name}${l.evalType ? ` (${l.evalType})` : ''}: $${l.amount.toLocaleString()}${l.estimated ? ' — current rate, not yet recorded' : ''}`).join('\n')
+                          + (inv._costSplit ? '\n(split with another invoice on this case)' : '')
+                        : 'No evaluators on file for this invoice'}>
+                      {inv._cost == null ? '—' : `$${inv._cost.toLocaleString()}`}
+                      {inv._costLines.some(l => l.estimated) && <span style={{ color: '#b45309' }}>*</span>}
+                    </td>
+                    <td style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600, color: inv._net == null ? '#999' : inv._net >= 0 ? '#15803d' : 'var(--red)' }}>
+                      {inv._net == null ? '—' : `${inv._net < 0 ? '−' : ''}$${Math.abs(inv._net).toLocaleString()}`}
+                    </td>
                     <td>{fmtDate(inv.issued_date)}</td>
                     <td><Badge status={inv.status} /></td>
                     <td style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', cursor: paidEdit === inv.id ? 'default' : 'pointer' }}
@@ -3146,7 +3208,7 @@ function InvoiceList({ invoices, cases, onChanged }) {
                     </td>
                   </tr>
                   {confirmDel === inv.id && (
-                    <tr><td colSpan={8}>
+                    <tr><td colSpan={10}>
                       <div className="alert alert-danger" style={{ margin: 0 }}>
                         <strong>Delete invoice {inv._number}?</strong> This removes it from the register permanently. The case and its reports are not affected.{' '}
                         <button className="btn btn-danger btn-sm" disabled={busy} onClick={() => remove(inv)}>Delete</button>{' '}
@@ -4745,166 +4807,5 @@ function DueMonitor({ assignments, onOpenCase }) {
         </table>
       </div>
     </div>
-  )
-}
-
-// Evaluators' requests to use the Edison office for testing. Approve / decline here; the
-// evaluator gets a notice in their portal either way.
-function OfficeReservationsAdmin({ onChanged }) {
-  const [rows, setRows] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [msg, setMsg] = useState(null)
-  const [busy, setBusy] = useState(false)
-  const [chip, setChip] = useState('requested')
-  const [weekStart, setWeekStart] = useState(() => mondayOf(todayISO()))
-  const [act, setAct] = useState(null)   // { kind: 'approve'|'decline'|'cancel', r }
-  const [note, setNote] = useState('')
-
-  async function load() {
-    const { data, error } = await fetchAll(() => supabase.from('office_reservations')
-      .select('*, Contractors(identifier, name, email, field), Cases(id, case_number, Student_name, School_district)')
-      .order('reservation_date', { ascending: true }).order('start_time', { ascending: true }).order('id'))
-    if (error) setMsg({ kind: 'danger', text: error.message })
-    setRows(data || []); setLoading(false)
-  }
-  useEffect(() => { load() }, [])
-
-  const today = todayISO()
-  const active = r => r.status === 'requested' || r.status === 'approved'
-  const conflictsOf = r => rows.filter(x => x.id !== r.id && active(x) && overlaps(x, r))
-  const counts = {
-    requested: rows.filter(r => r.status === 'requested').length,
-    upcoming: rows.filter(r => r.status === 'approved' && r.reservation_date >= today).length,
-  }
-  const list = rows.filter(r =>
-    chip === 'all' ? true
-      : chip === 'requested' ? r.status === 'requested'
-      : chip === 'upcoming' ? r.status === 'approved' && r.reservation_date >= today
-      : chip === 'past' ? r.status === 'approved' && r.reservation_date < today
-      : r.status === 'declined' || r.status === 'cancelled')
-  if (chip !== 'requested' && chip !== 'upcoming') list.reverse()
-
-  const blocks = rows.filter(active).map(r => ({ ...r, label: r.Contractors?.name || 'Evaluator' }))
-
-  async function decide() {
-    const { kind, r } = act
-    const status = kind === 'approve' ? 'approved' : kind === 'decline' ? 'declined' : 'cancelled'
-    setBusy(true); setMsg(null)
-    const { data: { user } } = await supabase.auth.getUser()
-    const patch = { status, admin_note: note.trim() || null, decided_at: new Date().toISOString(), decided_by: user?.id || null }
-    if (status === 'cancelled') patch.cancelled_at = patch.decided_at
-    const { error } = await supabase.from('office_reservations').update(patch).eq('id', r.id)
-    if (error) { setMsg({ kind: 'danger', text: error.message }); setBusy(false); return }
-    const when = `${fmtDay(r.reservation_date)}, ${fmtRange(r)}`
-    await supabase.from('contractor_notifications').insert({
-      contractor_id: r.contractor_id, kind: 'office_reservation',
-      title: status === 'approved' ? `Office time confirmed — ${when}` : status === 'declined' ? `Office request declined — ${when}` : `Office reservation cancelled — ${when}`,
-      body: (status === 'approved'
-        ? `Your reservation at the ${OFFICE_NAME} is confirmed for ${when}.`
-        : status === 'declined'
-          ? `The office could not accommodate your request for ${when}. Please request another time.`
-          : `The office has cancelled your reservation for ${when}.`) + (patch.admin_note ? ` Note from the office: ${patch.admin_note}` : ''),
-      details: { reservation_id: r.id },
-    })
-    setMsg({ kind: status === 'approved' ? 'success' : 'info', text: `${status === 'approved' ? 'Approved' : status === 'declined' ? 'Declined' : 'Cancelled'} — ${r.Contractors?.name || 'the evaluator'} has been notified in their portal.` })
-    setAct(null); setNote(''); await load(); onChanged?.(); setBusy(false)
-  }
-
-  async function remove(r) {
-    if (!window.confirm(`Delete this ${r.status} reservation for ${r.Contractors?.name || 'the evaluator'} on ${fmtDay(r.reservation_date)}? This cannot be undone.`)) return
-    setBusy(true)
-    const { error } = await supabase.from('office_reservations').delete().eq('id', r.id)
-    if (error) setMsg({ kind: 'danger', text: error.message })
-    await load(); onChanged?.(); setBusy(false)
-  }
-
-  return (
-    <>
-      {msg && <div className={`alert alert-${msg.kind}`}>{msg.text}</div>}
-      <div className="stat-grid stat-grid-3">
-        <StatCard num={counts.requested} label="Awaiting approval" color="yellow" />
-        <StatCard num={counts.upcoming} label="Confirmed upcoming" color="green" />
-        <StatCard num={rows.filter(r => active(r) && r.reservation_date >= weekStart && r.reservation_date <= addDays(weekStart, 4)).length} label="Bookings in week shown" />
-      </div>
-
-      <div className="card" style={{ marginBottom: 14 }}>
-        <div className="card-title">📅 Office calendar — {OFFICE_NAME}</div>
-        <WeekGrid weekStart={weekStart} onWeek={setWeekStart} blocks={blocks}
-          onBlockClick={b => { const r = rows.find(x => x.id === b.id); if (r?.status === 'requested') { setNote(''); setAct({ kind: 'approve', r }) } }} />
-        <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 6 }}>Click a yellow (requested) block to approve or decline it.</div>
-      </div>
-
-      <div className="card">
-        <div className="sec-head">
-          <h3>Reservation requests</h3>
-          <div className="filter-bar" style={{ margin: 0 }}>
-            {[['requested', `Awaiting (${counts.requested})`], ['upcoming', `Upcoming (${counts.upcoming})`], ['past', 'Past'], ['closed', 'Declined / Cancelled'], ['all', 'All']].map(([id, label]) => (
-              <span key={id} className={`filter-chip ${chip === id ? 'active' : ''}`} onClick={() => setChip(id)}>{label}</span>
-            ))}
-          </div>
-        </div>
-        <div className="tbl-wrap">
-          <table>
-            <thead><tr><th>Evaluator</th><th>When</th><th>Case</th><th>Purpose / Notes</th><th>Requested</th><th>Status</th><th></th></tr></thead>
-            <tbody>
-              {loading && <tr><td colSpan={7} style={{ color: '#888' }}>Loading…</td></tr>}
-              {!loading && list.length === 0 && <tr><td colSpan={7} style={{ color: '#888' }}>{rows.length === 0 ? 'No reservation requests yet. Evaluators request time under “Reserve Office Time” in their portal.' : 'Nothing in this view.'}</td></tr>}
-              {list.map(r => {
-                const clashes = active(r) ? conflictsOf(r) : []
-                return (
-                  <tr key={r.id}>
-                    <td style={{ fontWeight: 600 }}>{r.Contractors?.name || '—'}{r.Contractors?.field && <div style={{ fontWeight: 400, fontSize: 11, color: '#888' }}>{r.Contractors.field}</div>}</td>
-                    <td style={{ whiteSpace: 'nowrap' }}>{fmtDay(r.reservation_date)}<div style={{ fontSize: 12 }}>{fmtRange(r)}</div>
-                      {clashes.length > 0 && <div style={{ fontSize: 11, color: 'var(--red)', fontWeight: 700 }}>⚠ Overlaps {clashes.map(c => c.Contractors?.name || 'another booking').join(', ')}</div>}
-                    </td>
-                    <td>{r.Cases ? <>{r.Cases.case_number}<div style={{ fontSize: 11, color: '#888' }}>{[r.Cases.Student_name, r.Cases.School_district].filter(Boolean).join(' · ')}</div></> : '—'}</td>
-                    <td style={{ maxWidth: 260 }}>{r.purpose || '—'}{r.notes && <div style={{ fontSize: 11, color: '#666', whiteSpace: 'pre-wrap' }}>{r.notes}</div>}</td>
-                    <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(receivedISO(r.requested_at))}</td>
-                    <td><ResStatus status={r.status} />{r.admin_note && <div style={{ fontSize: 11, color: '#888', marginTop: 3 }}>“{r.admin_note}”</div>}</td>
-                    <td style={{ whiteSpace: 'nowrap' }}>
-                      {r.status === 'requested' && <>
-                        <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => { setNote(''); setAct({ kind: 'approve', r }) }}>Approve</button>{' '}
-                        <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => { setNote(''); setAct({ kind: 'decline', r }) }}>Decline</button>
-                      </>}
-                      {r.status === 'approved' && r.reservation_date >= today && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => { setNote(''); setAct({ kind: 'cancel', r }) }}>Cancel</button>}
-                      {(r.status === 'declined' || r.status === 'cancelled') && <button className="btn btn-danger-outline btn-sm" disabled={busy} title="Delete" onClick={() => remove(r)}>🗑</button>}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {act && (
-        <div onClick={() => { if (!busy) setAct(null) }}
-          style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-          <div className="card" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()} style={{ maxWidth: 460, width: '100%', boxShadow: '0 12px 40px rgba(0,0,0,.3)' }}>
-            <div className="card-title" style={{ fontSize: 16 }}>
-              {act.kind === 'approve' ? '✓ Approve this reservation?' : act.kind === 'decline' ? 'Decline this request?' : 'Cancel this confirmed reservation?'}
-            </div>
-            <div style={{ fontSize: 13, color: '#444', marginBottom: 10, lineHeight: 1.5 }}>
-              <strong>{act.r.Contractors?.name}</strong> — {fmtDay(act.r.reservation_date, { weekday: 'long', month: 'long', day: 'numeric' })}, {fmtRange(act.r)}
-              {act.r.Cases && <> · Case {act.r.Cases.case_number}</>}
-              {act.r.notes && <div style={{ color: '#666', marginTop: 4 }}>“{act.r.notes}”</div>}
-              {act.kind === 'approve' && conflictsOf(act.r).length > 0 && <div style={{ color: 'var(--red)', marginTop: 6 }}>⚠ Overlaps another booking — check the calendar first.</div>}
-            </div>
-            <div className="form-group">
-              <label>Note to the evaluator (optional)</label>
-              <textarea rows={2} value={note} onChange={e => setNote(e.target.value)}
-                placeholder={act.kind === 'approve' ? 'e.g. use the back conference room; ring the bell at the side door' : 'e.g. office closed that afternoon — try Thursday'} />
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              {act.kind === 'approve' && <button className="btn btn-ghost" disabled={busy} onClick={() => setAct({ ...act, kind: 'decline' })}>Decline instead</button>}
-              <button className="btn btn-ghost" disabled={busy} onClick={() => setAct(null)}>Back</button>
-              <button className={`btn ${act.kind === 'approve' ? 'btn-primary' : 'btn-danger'}`} disabled={busy} onClick={decide}>
-                {busy ? 'Saving…' : act.kind === 'approve' ? 'Approve & notify' : act.kind === 'decline' ? 'Decline & notify' : 'Cancel & notify'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </>
   )
 }
