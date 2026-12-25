@@ -8,7 +8,7 @@ import { contractorLanguages, contractorSpeaks } from './contractorLangs.js'
 import { cleanDistrict, cleanLanguage } from './normalize.js'
 import { scoreContractors, fieldMatches, evaluatorRuleInfo } from './smartAssign.js'
 import { extractTextFromFile } from './extractDocumentText.js'
-import { exportCasesToExcel, exportPayrollToExcel, exportEvaluatorYearToExcel } from './exportExcel.js'
+import { exportCasesToExcel, exportPayrollToExcel, exportPayrollQuarterToExcel, exportEvaluatorYearToExcel } from './exportExcel.js'
 import { zipSync } from 'fflate'
 
 const EVAL_TYPES = ['Speech', 'Educational', 'Psych', 'Social', 'OT', 'PT']
@@ -233,6 +233,23 @@ function payrollMonthOf(isoDate) {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`
 }
 // The receiving window behind a payroll month ('YYYY-MM'), e.g. "Sep 26 – Oct 25, 2026".
+// Payroll quarters group payroll months: Q1 = the Jan, Feb and Mar payroll months, and so on.
+// (The Jan payroll month starts Dec 26, so a quarter's first period begins late in the prior month.)
+function payrollQuarterOf(ym) {
+  const [y, m] = String(ym || '').split('-').map(Number)
+  return y && m ? `${y}-Q${Math.ceil(m / 3)}` : ''
+}
+function payrollQuarterMonths(q) {
+  const [y, qn] = String(q || '').split('-Q').map(Number)
+  if (!y || !qn) return []
+  return [0, 1, 2].map(i => `${y}-${String(qn * 3 - 2 + i).padStart(2, '0')}`)
+}
+function payrollQuarterLabel(q) {
+  const ms = payrollQuarterMonths(q)
+  if (!ms.length) return ''
+  const short = ym => { const [y, m] = ym.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short' }) }
+  return `Q${q.split('-Q')[1]} ${q.split('-Q')[0]} (${short(ms[0])}–${short(ms[2])})`
+}
 function payrollPeriodLabel(ym) {
   const [y, m] = String(ym || '').split('-').map(Number)
   if (!y || !m) return ''
@@ -3426,6 +3443,20 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
     return [...m.values()].sort((x, y) => y.month.localeCompare(x.month))
   }, [payLines, dateOverride])
 
+  // Quarters with reports, newest first (built from the payroll months above).
+  const payQuarters = useMemo(() => {
+    const m = new Map()
+    for (const pm of payMonths) {
+      const q = payrollQuarterOf(pm.month)
+      const g = m.get(q) || { quarter: q, count: 0, unpaid: 0 }
+      g.count += pm.count; g.unpaid += pm.unpaid
+      m.set(q, g)
+    }
+    return [...m.values()].sort((x, y) => y.quarter.localeCompare(x.quarter))
+  }, [payMonths])
+
+  const [payPeriod, setPayPeriod] = useState('month') // month | quarter
+  const [payQuarter, setPayQuarter] = useState(null)
   const [payMonth, setPayMonth] = useState(null)
   const [payEval, setPayEval] = useState('')
   const [payField, setPayField] = useState('')
@@ -3436,7 +3467,12 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
   const [viewArchive, setViewArchive] = useState(null)
   // Default to the payroll period we're currently in if it has reports, else the newest one.
   const month = payMonth || (payMonths.find(m => m.month === payrollMonthOf(todayISO())) || payMonths[0])?.month || ''
-  const monthLines = useMemo(() => payLines.filter(l => lineMonth(l) === month).sort(lineSort), [payLines, month, dateOverride])
+  const quarter = payQuarter || payrollQuarterOf(month)
+  const isQuarter = payPeriod === 'quarter'
+  // The payroll months on screen: one month, or the three months of the chosen quarter.
+  const periodMonths = isQuarter ? payrollQuarterMonths(quarter) : (month ? [month] : [])
+  const periodLabel = isQuarter ? payrollQuarterLabel(quarter) : monthLabel(month)
+  const monthLines = useMemo(() => payLines.filter(l => periodMonths.includes(lineMonth(l))).sort(lineSort), [payLines, periodMonths.join(','), dateOverride])
   const paidDay = l => String(paidOf(l.id) || '').slice(0, 10)
   const visibleLines = monthLines.filter(l =>
     (!payEval || l.evaluator === payEval) && (!payField || l.field === payField) &&
@@ -3469,12 +3505,16 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
   const fieldOptions = [...new Set(monthLines.map(l => l.field))].sort((x, y) => x.localeCompare(y))
   const sumOf = arr => arr.reduce((n, l) => n + Number(l.amount || 0), 0)
   const monthUnpaid = monthLines.filter(l => !paidOf(l.id))
-  const monthAllPaid = monthLines.length > 0 && monthUnpaid.length === 0
-  const monthArchive = archiveByMonth.get(month)
+  // Archiving is per payroll month, so these only apply in the month view.
+  const monthAllPaid = !isQuarter && monthLines.length > 0 && monthUnpaid.length === 0
+  const monthArchive = isQuarter ? null : archiveByMonth.get(month)
   const pickedVisible = visibleLines.filter(l => picked.has(l.id))
   const visibleUnpaid = visibleLines.filter(l => !paidOf(l.id))
   const allUnpaidPicked = visibleUnpaid.length > 0 && visibleUnpaid.every(l => picked.has(l.id))
-  const pickMonth = m => { setPayMonth(m); setPicked(new Set()); setPayEval(''); setPayField(''); setPayPaidDate('') }
+  const resetFilters = () => { setPicked(new Set()); setPayEval(''); setPayField(''); setPayPaidDate('') }
+  const pickMonth = m => { setPayMonth(m); resetFilters() }
+  const pickQuarter = q => { setPayQuarter(q); resetFilters() }
+  const pickPeriod = p => { setPayPeriod(p); if (p === 'quarter') setPayQuarter(payrollQuarterOf(month)); resetFilters() }
   const togglePick = id => setPicked(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
   const toggleAll = () => setPicked(allUnpaidPicked ? new Set() : new Set(visibleUnpaid.map(l => l.id)))
 
@@ -3516,13 +3556,18 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
     // Keep the ticked rows selected so "Notify selected" can follow straight after "Mark selected paid".
     let note = ''
     if (date) {
+      // Archive any month on screen (one, or each month of the quarter) that is now fully paid.
       const idSet = new Set(ids)
       const paidFor = l => idSet.has(l.id) ? date : paidOf(l.id)
-      if (monthLines.length > 0 && monthLines.every(l => paidFor(l)) && await archiveMonth(month, paidFor)) {
-        note = ` Every ${monthLabel(month)} evaluation is now paid — the month has been archived below.`
+      const archived = []
+      for (const m of periodMonths) {
+        const lines = payLines.filter(l => (paidFor(l) ? payrollMonthOf(paidFor(l)) : l.month) === m)
+        const wasArchived = archiveByMonth.has(m)
+        if (lines.length > 0 && lines.every(l => paidFor(l)) && (!isQuarter || !wasArchived) && await archiveMonth(m, paidFor)) archived.push(monthLabel(m))
       }
+      if (archived.length) note = ` Every ${archived.join(' and ')} evaluation is now paid — ${archived.length === 1 ? 'the month has' : 'those months have'} been archived below.`
     }
-    const movedTo = date && payrollMonthOf(date) !== month ? ` They now sit in ${monthLabel(payrollMonthOf(date))} payroll (the month that paid date falls in).` : ''
+    const movedTo = date && !periodMonths.includes(payrollMonthOf(date)) ? ` They now sit in ${monthLabel(payrollMonthOf(date))} payroll (the month that paid date falls in).` : ''
     setMsg({ kind: 'success', text: (date ? `Marked ${ids.length} evaluation${ids.length === 1 ? '' : 's'} paid on ${fmtDate(date)}.` : `Cleared the paid date on ${ids.length} evaluation${ids.length === 1 ? '' : 's'}.`) + movedTo + note })
     onChanged(); setBusy(false)
   }
@@ -3766,16 +3811,31 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
       {payView === 'monthly' && <>
       <div className="card" style={{ marginBottom: 14 }}>
         <div className="sec-head">
-          <h3>Monthly Payroll{month ? ` — ${monthLabel(month)}` : ''}</h3>
+          <h3>{isQuarter ? 'Quarterly' : 'Monthly'} Payroll{periodLabel ? ` — ${periodLabel}` : ''}</h3>
           <div className="filter-bar" style={{ margin: 0 }}>
-            <select value={month} onChange={e => pickMonth(e.target.value)} title={`Payroll month — covers reports received from the ${PAYROLL_CUTOFF_DAY + 1}th of the prior month through the ${PAYROLL_CUTOFF_DAY}th`}>
-              {payMonths.length === 0 && <option value="">No reports received yet</option>}
-              {payMonths.map(m => (
-                <option key={m.month} value={m.month}>
-                  {monthLabel(m.month)} — {m.unpaid ? `${m.unpaid} unpaid` : 'all paid'}{archiveByMonth.has(m.month) ? ' · archived' : ''}
-                </option>
-              ))}
-            </select>
+            {[['month', 'Month'], ['quarter', 'Quarter']].map(([id, label]) => (
+              <span key={id} className={`filter-chip ${payPeriod === id ? 'active' : ''}`} onClick={() => pickPeriod(id)}
+                title={id === 'quarter' ? 'Show three payroll months together (Q1 = Jan, Feb, Mar payroll months)' : 'Show one payroll month'}>{label}</span>
+            ))}
+            {isQuarter ? (
+              <select value={quarter} onChange={e => pickQuarter(e.target.value)} title="Payroll quarter — the three payroll months shown in brackets">
+                {payQuarters.length === 0 && <option value="">No reports received yet</option>}
+                {payQuarters.map(q => (
+                  <option key={q.quarter} value={q.quarter}>
+                    {payrollQuarterLabel(q.quarter)} — {q.unpaid ? `${q.unpaid} unpaid` : 'all paid'}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <select value={month} onChange={e => pickMonth(e.target.value)} title={`Payroll month — covers reports received from the ${PAYROLL_CUTOFF_DAY + 1}th of the prior month through the ${PAYROLL_CUTOFF_DAY}th`}>
+                {payMonths.length === 0 && <option value="">No reports received yet</option>}
+                {payMonths.map(m => (
+                  <option key={m.month} value={m.month}>
+                    {monthLabel(m.month)} — {m.unpaid ? `${m.unpaid} unpaid` : 'all paid'}{archiveByMonth.has(m.month) ? ' · archived' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
             <select value={payEval} onChange={e => setPayEval(e.target.value)}>
               <option value="">All evaluators</option>
               {evalOptions.map(n => <option key={n} value={n}>{n}</option>)}
@@ -3797,9 +3857,12 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
           </div>
         </div>
         <div style={{ display: 'flex', gap: 22, flexWrap: 'wrap', fontSize: 13, marginBottom: 10 }}>
-          {month && <span><span style={{ color: 'var(--muted)', marginRight: 6 }}>Reports received</span><strong>{payrollPeriodLabel(month)}</strong></span>}
+          {periodMonths.length > 0 && <span><span style={{ color: 'var(--muted)', marginRight: 6 }}>Reports received</span><strong>{
+            isQuarter
+              ? `${payrollPeriodLabel(periodMonths[0]).split(' – ')[0]} – ${payrollPeriodLabel(periodMonths[periodMonths.length - 1]).split(' – ')[1]}`
+              : payrollPeriodLabel(month)}</strong></span>}
           <span><span style={{ color: 'var(--muted)', marginRight: 6 }}>Evaluations</span><strong>{monthLines.length}</strong></span>
-          <span><span style={{ color: 'var(--muted)', marginRight: 6 }}>Month total</span><strong style={{ fontVariantNumeric: 'tabular-nums' }}>${sumOf(monthLines).toLocaleString()}</strong></span>
+          <span><span style={{ color: 'var(--muted)', marginRight: 6 }}>{isQuarter ? 'Quarter total' : 'Month total'}</span><strong style={{ fontVariantNumeric: 'tabular-nums' }}>${sumOf(monthLines).toLocaleString()}</strong></span>
           <span><span style={{ color: 'var(--muted)', marginRight: 6 }}>Paid</span><strong style={{ color: 'var(--green)', fontVariantNumeric: 'tabular-nums' }}>${(sumOf(monthLines) - sumOf(monthUnpaid)).toLocaleString()}</strong></span>
           <span><span style={{ color: 'var(--muted)', marginRight: 6 }}>Unpaid</span><strong style={{ color: monthUnpaid.length ? 'var(--red)' : undefined, fontVariantNumeric: 'tabular-nums' }}>${sumOf(monthUnpaid).toLocaleString()} ({monthUnpaid.length})</strong></span>
           {monthArchive && <span className="badge-s s-completed">Archived {fmtDate(receivedISO(monthArchive.archived_at))}</span>}
@@ -3847,7 +3910,11 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
               📦 {monthArchive ? 'Update archive' : 'Archive month'}
             </button>
           )}
-          <button className="btn btn-ghost btn-sm" disabled={monthLines.length === 0} onClick={() => exportPayrollToExcel(month, archiveRowsFor(month))}>⬇ Export to Excel</button>
+          <button className="btn btn-ghost btn-sm" disabled={monthLines.length === 0}
+            title={isQuarter ? 'Every evaluation in the quarter with monthly subtotals, plus a per-evaluator summary sheet' : undefined}
+            onClick={() => isQuarter
+              ? exportPayrollQuarterToExcel(quarter, payrollQuarterLabel(quarter), periodMonths.map(m => ({ month: m, rows: archiveRowsFor(m) })))
+              : exportPayrollToExcel(month, archiveRowsFor(month))}>⬇ Export {isQuarter ? 'quarter' : ''} to Excel</button>
         </div>
         {monthAllPaid && !monthArchive && <div className="alert alert-success">Every evaluation for {monthLabel(month)} is paid. Click <strong>Archive month</strong> to file it below.</div>}
         <div className="tbl-wrap sticky-head">
@@ -3856,9 +3923,10 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
               <th style={{ width: 30 }}><input type="checkbox" checked={allUnpaidPicked} onChange={toggleAll} disabled={visibleUnpaid.length === 0} title="Select all unpaid shown" /></th>
               {sortTh('evaluator', 'Evaluator')}{sortTh('field', 'Field')}<th>Case #</th>{sortTh('student', 'Student Name')}<th>Payment Method</th>
               <th style={{ textAlign: 'right' }}>Earnings</th><th>Report Rec'd</th><th>Date Paid</th>
+              {isQuarter && <th title="The payroll month this evaluation is paid in">Month</th>}
             </tr></thead>
             <tbody>
-              {visibleLines.length === 0 && <tr><td colSpan={9} style={{ color: '#888' }}>{monthLines.length === 0 ? 'No reports received in this payroll period yet.' : 'No evaluations match these filters.'}</td></tr>}
+              {visibleLines.length === 0 && <tr><td colSpan={isQuarter ? 10 : 9} style={{ color: '#888' }}>{monthLines.length === 0 ? 'No reports received in this payroll period yet.' : 'No evaluations match these filters.'}</td></tr>}
               {sortedLines.map((l, i) => {
                 const paid = paidOf(l.id)
                 // When sorted by field, start each field with a group header + subtotal.
@@ -3873,7 +3941,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
                         {l.field} <span style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0, color: 'var(--muted)' }}>· {groupLines.length} evaluation{groupLines.length === 1 ? '' : 's'}</span>
                       </td>
                       <td style={{ textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>${sumOf(groupLines).toLocaleString()}</td>
-                      <td></td><td></td>
+                      <td></td><td></td>{isQuarter && <td></td>}
                     </tr>
                   )}
                   <tr style={{ background: picked.has(l.id) ? 'var(--accent-light)' : undefined }}>
@@ -3914,6 +3982,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
                         </span>
                       )}
                     </td>
+                    {isQuarter && <td style={{ whiteSpace: 'nowrap', color: '#555' }}>{monthLabel(lineMonth(l))}</td>}
                   </tr>
                   </Fragment>
                 )
@@ -3921,7 +3990,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
               {visibleLines.length > 0 && (
                 <tr style={{ fontWeight: 700, background: '#f0f2f5' }}>
                   <td></td><td colSpan={5}>Total — {visibleLines.length} evaluation{visibleLines.length === 1 ? '' : 's'} shown</td>
-                  <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${sumOf(visibleLines).toLocaleString()}</td><td></td><td></td>
+                  <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${sumOf(visibleLines).toLocaleString()}</td><td></td><td></td>{isQuarter && <td></td>}
                 </tr>
               )}
             </tbody>

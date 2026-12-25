@@ -107,6 +107,62 @@ export function exportPayrollToExcel(month, rows) {
   XLSX.writeFile(wb, `learning-tree-payroll-${month}.xlsx`)
 }
 
+// A payroll quarter: every evaluation in its three payroll months (with a subtotal after
+// each month and a quarter total), plus a per-evaluator summary sheet.
+// months: [{ month: 'YYYY-MM', rows: [...same shape as exportPayrollToExcel rows] }]
+export function exportPayrollQuarterToExcel(quarter, label, months) {
+  const monthName = ym => { const [y, m] = String(ym || '').split('-').map(Number); return (y && m) ? new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : (ym || '') }
+  const sum = rows => rows.reduce((n, r) => n + Number(r.amount || 0), 0)
+  const blank = { '#': '', 'Payroll Month': '', 'Evaluator': '', 'Field': '', 'Case #': '', 'Student Name': '', 'Earnings': '', 'Preferred Payment Method': '', 'Report Received': '', 'Date Paid': '' }
+  const out = []
+  let n = 0
+  for (const { month, rows } of months || []) {
+    if (!rows || rows.length === 0) continue
+    for (const r of rows) {
+      out.push({
+        '#': ++n, 'Payroll Month': monthName(month), 'Evaluator': r.evaluator || '', 'Field': r.field || '',
+        'Case #': r.case_number || '', 'Student Name': r.student || '', 'Earnings': Number(r.amount || 0),
+        'Preferred Payment Method': r.payment_method || '', 'Report Received': isoDate(r.report_received), 'Date Paid': isoDate(r.date_paid),
+      })
+    }
+    out.push({ ...blank, 'Evaluator': `${monthName(month)} subtotal`, 'Student Name': `${rows.length} evaluation${rows.length === 1 ? '' : 's'}`, 'Earnings': sum(rows) })
+  }
+  const all = (months || []).flatMap(x => x.rows || [])
+  out.push({ ...blank, 'Evaluator': `${label} TOTAL`, 'Student Name': `${all.length} evaluation${all.length === 1 ? '' : 's'}`, 'Earnings': sum(all) })
+  const ws = XLSX.utils.json_to_sheet(out)
+  ws['!cols'] = [{ wch: 5 }, { wch: 16 }, { wch: 30 }, { wch: 16 }, { wch: 10 }, { wch: 30 }, { wch: 10 }, { wch: 24 }, { wch: 15 }, { wch: 12 }]
+
+  // By evaluator: one row each, with their total per payroll month and for the quarter.
+  const monthKeys = (months || []).map(x => x.month)
+  const byEval = new Map()
+  for (const { month, rows } of months || []) {
+    for (const r of rows || []) {
+      const k = r.evaluator || '(unknown)'
+      const e = byEval.get(k) || { field: r.field || '', method: r.payment_method || '', count: 0, total: 0, perMonth: {} }
+      e.count++; e.total += Number(r.amount || 0)
+      e.perMonth[month] = (e.perMonth[month] || 0) + Number(r.amount || 0)
+      byEval.set(k, e)
+    }
+  }
+  const summary = [...byEval.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, e]) => {
+    const row = { 'Evaluator': name, 'Field': e.field, 'Preferred Payment Method': e.method, 'Evaluations': e.count }
+    for (const m of monthKeys) row[monthName(m)] = e.perMonth[m] || 0
+    row['Quarter Total'] = e.total
+    return row
+  })
+  const totalRow = { 'Evaluator': 'TOTAL', 'Field': '', 'Preferred Payment Method': '', 'Evaluations': all.length }
+  for (const m of monthKeys) totalRow[monthName(m)] = sum((months.find(x => x.month === m) || {}).rows || [])
+  totalRow['Quarter Total'] = sum(all)
+  summary.push(totalRow)
+  const ws2 = XLSX.utils.json_to_sheet(summary)
+  ws2['!cols'] = [{ wch: 30 }, { wch: 16 }, { wch: 24 }, { wch: 11 }, ...monthKeys.map(() => ({ wch: 16 })), { wch: 14 }]
+
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, 'All evaluations')
+  XLSX.utils.book_append_sheet(wb, ws2, 'By evaluator')
+  XLSX.writeFile(wb, `learning-tree-payroll-${quarter}.xlsx`)
+}
+
 // One evaluator's evaluations for a year (rows from the Payroll "By Evaluator" view).
 export function exportEvaluatorYearToExcel(name, year, lines) {
   const monthLabel = ym => { const [y, m] = String(ym || '').split('-').map(Number); return (y && m) ? new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : (ym || '') }
