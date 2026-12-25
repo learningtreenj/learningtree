@@ -3459,7 +3459,14 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
   const [payQuarter, setPayQuarter] = useState(null)
   const [payMonth, setPayMonth] = useState(null)
   const [payEval, setPayEval] = useState('')
-  const [payField, setPayField] = useState('')
+  const [payFields, setPayFields] = useState([])        // fields ticked in the Field column menu ([] = all)
+  const [fieldMenuOpen, setFieldMenuOpen] = useState(false)
+  useEffect(() => {
+    if (!fieldMenuOpen) return
+    const close = () => setFieldMenuOpen(false)
+    document.addEventListener('click', close)
+    return () => document.removeEventListener('click', close)
+  }, [fieldMenuOpen])
   const [payStatus, setPayStatus] = useState('all') // all | unpaid | paid
   const [payPaidDate, setPayPaidDate] = useState('') // '' = any | 'none' = not paid yet | 'YYYY-MM-DD'
   const [picked, setPicked] = useState(new Set())    // selected assignment ids
@@ -3475,7 +3482,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
   const monthLines = useMemo(() => payLines.filter(l => periodMonths.includes(lineMonth(l))).sort(lineSort), [payLines, periodMonths.join(','), dateOverride])
   const paidDay = l => String(paidOf(l.id) || '').slice(0, 10)
   const visibleLines = monthLines.filter(l =>
-    (!payEval || l.evaluator === payEval) && (!payField || l.field === payField) &&
+    (!payEval || l.evaluator === payEval) && (payFields.length === 0 || payFields.includes(l.field)) &&
     (payStatus === 'all' || (payStatus === 'paid') === !!paidOf(l.id)) &&
     (!payPaidDate || (payPaidDate === 'none' ? !paidDay(l) : paidDay(l) === payPaidDate)))
   // The dates payments went out in this payroll month, oldest first, with how many and how much.
@@ -3503,6 +3510,47 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
   )
   const evalOptions = [...new Set(monthLines.map(l => l.evaluator))].sort((x, y) => x.localeCompare(y))
   const fieldOptions = [...new Set(monthLines.map(l => l.field))].sort((x, y) => x.localeCompare(y))
+  const fieldCount = f => monthLines.filter(l => l.field === f).length
+  // Excel-style Field header: click for sort order and a tick-list of the fields in this period.
+  const fieldTh = (
+    <th style={{ whiteSpace: 'nowrap' }}>
+      <span style={{ cursor: 'pointer', userSelect: 'none' }} title="Sort or filter by field"
+        onClick={e => { e.stopPropagation(); setFieldMenuOpen(o => !o) }}>
+        Field{' '}
+        <span style={{ color: paySort.col === 'field' ? 'var(--accent)' : '#b6bcc5' }}>{paySort.col === 'field' ? (paySort.dir === 'asc' ? '▲' : '▼') : '↕'}</span>
+        {payFields.length > 0 && <span style={{ color: 'var(--accent)' }}> •</span>}
+        <span style={{ color: 'var(--muted)' }}> ▾</span>
+      </span>
+      {fieldMenuOpen && (
+        <div onClick={e => e.stopPropagation()}
+          style={{ position: 'absolute', top: '100%', left: 0, zIndex: 20, background: '#fff', border: '1px solid var(--border)', borderRadius: 6, boxShadow: '0 4px 16px rgba(0,0,0,.18)', padding: 8, minWidth: 210, textAlign: 'left', textTransform: 'none', letterSpacing: 0, fontWeight: 400 }}>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+            <button className="btn btn-ghost btn-sm" onClick={() => setPaySort({ col: 'field', dir: 'asc' })}>↑ A→Z</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => setPaySort({ col: 'field', dir: 'desc' })}>↓ Z→A</button>
+          </div>
+          <div style={{ maxHeight: 220, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 5, padding: '4px 6px' }}>
+            {fieldOptions.length === 0 && <div style={{ fontSize: 12, color: '#888' }}>No fields</div>}
+            {fieldOptions.map(f => (
+              <label key={f} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, padding: '2px 0', cursor: 'pointer' }}>
+                <input type="checkbox" checked={payFields.length === 0 || payFields.includes(f)}
+                  onChange={() => setPayFields(p => {
+                    // Starting from "all": unticking one means "everything except this".
+                    const cur = p.length === 0 ? fieldOptions : p
+                    const next = cur.includes(f) ? cur.filter(x => x !== f) : [...cur, f]
+                    return next.length === fieldOptions.length ? [] : next
+                  })} />
+                {f || '—'} <span style={{ color: 'var(--muted)', fontSize: 12 }}>({fieldCount(f)})</span>
+              </label>
+            ))}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6 }}>
+            <span className="tbl-link" style={{ fontSize: 12 }} onClick={() => setPayFields([])}>Select all</span>
+            <span className="tbl-link" style={{ fontSize: 12 }} onClick={() => setFieldMenuOpen(false)}>Close</span>
+          </div>
+        </div>
+      )}
+    </th>
+  )
   const sumOf = arr => arr.reduce((n, l) => n + Number(l.amount || 0), 0)
   const monthUnpaid = monthLines.filter(l => !paidOf(l.id))
   // Archiving is per payroll month, so these only apply in the month view.
@@ -3511,7 +3559,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
   const pickedVisible = visibleLines.filter(l => picked.has(l.id))
   const visibleUnpaid = visibleLines.filter(l => !paidOf(l.id))
   const allUnpaidPicked = visibleUnpaid.length > 0 && visibleUnpaid.every(l => picked.has(l.id))
-  const resetFilters = () => { setPicked(new Set()); setPayEval(''); setPayField(''); setPayPaidDate('') }
+  const resetFilters = () => { setPicked(new Set()); setPayEval(''); setPayFields([]); setPayPaidDate('') }
   const pickMonth = m => { setPayMonth(m); resetFilters() }
   const pickQuarter = q => { setPayQuarter(q); resetFilters() }
   const pickPeriod = p => { setPayPeriod(p); if (p === 'quarter') setPayQuarter(payrollQuarterOf(month)); resetFilters() }
@@ -3840,10 +3888,6 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
               <option value="">All evaluators</option>
               {evalOptions.map(n => <option key={n} value={n}>{n}</option>)}
             </select>
-            <select value={payField} onChange={e => setPayField(e.target.value)}>
-              <option value="">All fields</option>
-              {fieldOptions.map(n => <option key={n} value={n}>{n}</option>)}
-            </select>
             <select value={payPaidDate} onChange={e => setPayPaidDate(e.target.value)} title="Show only the evaluations paid on one date">
               <option value="">Any date paid</option>
               {paidDateOptions.map(o => (
@@ -3921,7 +3965,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
           <table>
             <thead><tr>
               <th style={{ width: 30 }}><input type="checkbox" checked={allUnpaidPicked} onChange={toggleAll} disabled={visibleUnpaid.length === 0} title="Select all unpaid shown" /></th>
-              {sortTh('evaluator', 'Evaluator')}{sortTh('field', 'Field')}<th>Case #</th>{sortTh('student', 'Student Name')}<th>Payment Method</th>
+              {sortTh('evaluator', 'Evaluator')}{fieldTh}<th>Case #</th>{sortTh('student', 'Student Name')}<th>Payment Method</th>
               <th style={{ textAlign: 'right' }}>Earnings</th><th>Report Rec'd</th><th>Date Paid</th>
               {isQuarter && <th title="The payroll month this evaluation is paid in">Month</th>}
             </tr></thead>
