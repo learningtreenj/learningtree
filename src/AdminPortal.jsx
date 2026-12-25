@@ -3430,15 +3430,30 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
   const [payEval, setPayEval] = useState('')
   const [payField, setPayField] = useState('')
   const [payStatus, setPayStatus] = useState('all') // all | unpaid | paid
+  const [payPaidDate, setPayPaidDate] = useState('') // '' = any | 'none' = not paid yet | 'YYYY-MM-DD'
   const [picked, setPicked] = useState(new Set())    // selected assignment ids
   const [payDate, setPayDate] = useState(todayISO())
   const [viewArchive, setViewArchive] = useState(null)
   // Default to the payroll period we're currently in if it has reports, else the newest one.
   const month = payMonth || (payMonths.find(m => m.month === payrollMonthOf(todayISO())) || payMonths[0])?.month || ''
   const monthLines = useMemo(() => payLines.filter(l => lineMonth(l) === month).sort(lineSort), [payLines, month, dateOverride])
+  const paidDay = l => String(paidOf(l.id) || '').slice(0, 10)
   const visibleLines = monthLines.filter(l =>
     (!payEval || l.evaluator === payEval) && (!payField || l.field === payField) &&
-    (payStatus === 'all' || (payStatus === 'paid') === !!paidOf(l.id)))
+    (payStatus === 'all' || (payStatus === 'paid') === !!paidOf(l.id)) &&
+    (!payPaidDate || (payPaidDate === 'none' ? !paidDay(l) : paidDay(l) === payPaidDate)))
+  // The dates payments went out in this payroll month, oldest first, with how many and how much.
+  const paidDateOptions = useMemo(() => {
+    const m = new Map()
+    for (const l of monthLines) {
+      const d = paidDay(l)
+      if (!d) continue
+      const cur = m.get(d) || { date: d, count: 0, total: 0 }
+      cur.count++; cur.total += Number(l.amount || 0)
+      m.set(d, cur)
+    }
+    return [...m.values()].sort((x, y) => x.date.localeCompare(y.date))
+  }, [monthLines, dateOverride])
   // Click-to-sort on Evaluator / Field / Student Name. Default: grouped by field, A→Z.
   const [paySort, setPaySort] = useState({ col: 'field', dir: 'asc' })
   const sortBy = col => setPaySort(p => p.col === col ? { col, dir: p.dir === 'asc' ? 'desc' : 'asc' } : { col, dir: 'asc' })
@@ -3459,7 +3474,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
   const pickedVisible = visibleLines.filter(l => picked.has(l.id))
   const visibleUnpaid = visibleLines.filter(l => !paidOf(l.id))
   const allUnpaidPicked = visibleUnpaid.length > 0 && visibleUnpaid.every(l => picked.has(l.id))
-  const pickMonth = m => { setPayMonth(m); setPicked(new Set()); setPayEval(''); setPayField('') }
+  const pickMonth = m => { setPayMonth(m); setPicked(new Set()); setPayEval(''); setPayField(''); setPayPaidDate('') }
   const togglePick = id => setPicked(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
   const toggleAll = () => setPicked(allUnpaidPicked ? new Set() : new Set(visibleUnpaid.map(l => l.id)))
 
@@ -3769,6 +3784,13 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
               <option value="">All fields</option>
               {fieldOptions.map(n => <option key={n} value={n}>{n}</option>)}
             </select>
+            <select value={payPaidDate} onChange={e => setPayPaidDate(e.target.value)} title="Show only the evaluations paid on one date">
+              <option value="">Any date paid</option>
+              {paidDateOptions.map(o => (
+                <option key={o.date} value={o.date}>Paid {fmtDate(o.date)} — {o.count} · ${o.total.toLocaleString()}</option>
+              ))}
+              <option value="none">Not paid yet</option>
+            </select>
             {[['all', 'All'], ['unpaid', 'Unpaid'], ['paid', 'Paid']].map(([id, label]) => (
               <span key={id} className={`filter-chip ${payStatus === id ? 'active' : ''}`} onClick={() => setPayStatus(id)}>{label}</span>
             ))}
@@ -3781,6 +3803,13 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
           <span><span style={{ color: 'var(--muted)', marginRight: 6 }}>Paid</span><strong style={{ color: 'var(--green)', fontVariantNumeric: 'tabular-nums' }}>${(sumOf(monthLines) - sumOf(monthUnpaid)).toLocaleString()}</strong></span>
           <span><span style={{ color: 'var(--muted)', marginRight: 6 }}>Unpaid</span><strong style={{ color: monthUnpaid.length ? 'var(--red)' : undefined, fontVariantNumeric: 'tabular-nums' }}>${sumOf(monthUnpaid).toLocaleString()} ({monthUnpaid.length})</strong></span>
           {monthArchive && <span className="badge-s s-completed">Archived {fmtDate(receivedISO(monthArchive.archived_at))}</span>}
+          {payPaidDate && (
+            <span style={{ background: 'var(--accent-light)', borderRadius: 5, padding: '1px 8px' }}>
+              <span style={{ color: 'var(--muted)', marginRight: 6 }}>{payPaidDate === 'none' ? 'Not paid yet' : `Paid ${fmtDate(payPaidDate)}`}</span>
+              <strong style={{ fontVariantNumeric: 'tabular-nums' }}>${sumOf(visibleLines).toLocaleString()} ({visibleLines.length})</strong>
+              <span className="tbl-link" style={{ marginLeft: 8, fontSize: 12 }} onClick={() => setPayPaidDate('')}>clear</span>
+            </span>
+          )}
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
           <label style={{ fontSize: 12, color: '#555', display: 'inline-flex', alignItems: 'center', gap: 6 }}>Date paid
