@@ -3635,7 +3635,8 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
       if (!paid || l.notified || justNotified.has(l.id)) continue
       const g = m.get(l.contractor_id) || {
         contractor_id: l.contractor_id, evaluator: l.evaluator, method: l.method,
-        hasLogin: !!contractorById.get(l.contractor_id)?.user_id, lines: [],
+        hasLogin: !!contractorById.get(l.contractor_id)?.user_id,
+        hasEmail: !!String(contractorById.get(l.contractor_id)?.email || '').trim(), lines: [],
       }
       g.lines.push({ ...l, paid })
       m.set(l.contractor_id, g)
@@ -3663,7 +3664,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
         },
       }
     })
-    const { error } = await supabase.from('contractor_notifications').insert(rows)
+    const { data: inserted, error } = await supabase.from('contractor_notifications').insert(rows).select('id')
     if (error) { setMsg({ kind: 'danger', text: `Notifications were not sent: ${error.message}` }); setNotifyOpen(false); setBusy(false); return }
     // Stamp the lines so the same payment is never announced twice.
     const ids = notifyGroups.flatMap(g => g.lines.map(l => l.id))
@@ -3672,8 +3673,19 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
       await supabase.from('Assignments').update({ paid_notified_at: stamp }).in('id', ids.slice(i, i + 200))
     }
     setJustNotified(prev => new Set([...prev, ...ids]))
+    // Email each evaluator the same notice (every case and amount), to their email on file.
+    let emailNote = ''
+    try {
+      const { data: em, error: emErr } = await supabase.functions.invoke('notify-payment-sent', { body: { notification_ids: (inserted || []).map(r => r.id) } })
+      if (emErr || !em?.success) emailNote = ` ⚠ Emails were not sent: ${emErr?.message || em?.error || 'unknown error'}.`
+      else {
+        const miss = (em.results || []).filter(r => r.status === 'no_email' || r.status === 'failed')
+        emailNote = ` Emailed ${em.sent} evaluator${em.sent === 1 ? '' : 's'}.`
+          + (miss.length ? ` ⚠ Not emailed: ${miss.map(r => `${r.name} (${r.status === 'no_email' ? 'no email on file' : 'send failed'})`).join(', ')}.` : '')
+      }
+    } catch (e) { emailNote = ` ⚠ Emails were not sent: ${e.message}.` }
     setNotifyOpen(false)
-    setMsg({ kind: 'success', text: `Notified ${rows.length} evaluator${rows.length === 1 ? '' : 's'} in their portal about ${ids.length} paid evaluation${ids.length === 1 ? '' : 's'}.` })
+    setMsg({ kind: emailNote.includes('⚠') ? 'warn' : 'success', text: `Notified ${rows.length} evaluator${rows.length === 1 ? '' : 's'} in their portal about ${ids.length} paid evaluation${ids.length === 1 ? '' : 's'}.${emailNote}` })
     onChanged(); setBusy(false)
   }
 
@@ -4154,13 +4166,13 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
                 : <><strong>No rows are ticked</strong>, so every evaluator in {monthLabel(month)} with a paid, not-yet-announced evaluation will get a notice — </>}
               a <strong>“Payment sent”</strong> notice in the portal of{' '}
               <strong>{notifyGroups.length} evaluator{notifyGroups.length === 1 ? '' : 's'}</strong> covering{' '}
-              <strong>{notifyLineCount} paid evaluation{notifyLineCount === 1 ? '' : 's'}</strong>. No email is sent.
+              <strong>{notifyLineCount} paid evaluation{notifyLineCount === 1 ? '' : 's'}</strong>. Each evaluator is also <strong>emailed</strong> at their address on file, listing every case and amount.
               {notifySkipped > 0 && <div style={{ marginTop: 6, color: 'var(--yellow)' }}>⚠ {notifySkipped} ticked row{notifySkipped === 1 ? ' is' : 's are'} skipped — not marked paid, or already announced.</div>}
             </div>
             <div style={{ maxHeight: 220, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6, padding: '4px 10px', fontSize: 13, marginBottom: 14 }}>
               {notifyGroups.map(g => (
                 <div key={g.contractor_id} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '4px 0', borderBottom: '1px solid #f0f2f5' }}>
-                  <span>{g.evaluator}{!g.hasLogin && <span style={{ color: 'var(--muted)', fontSize: 11 }}> · no portal login yet</span>}</span>
+                  <span>{g.evaluator}{!g.hasEmail && <span style={{ color: 'var(--red)', fontSize: 11 }}> · no email on file</span>}{!g.hasLogin && <span style={{ color: 'var(--muted)', fontSize: 11 }}> · no portal login yet</span>}</span>
                   <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{g.lines.length} · ${sumOf(g.lines).toLocaleString()}</span>
                 </div>
               ))}
