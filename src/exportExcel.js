@@ -83,7 +83,8 @@ export function buildCasesWorkbook(cases, assignments, paidByCase) {
 }
 
 // One month of contractor payroll (month = 'YYYY-MM'; rows = payroll lines / an archive snapshot).
-export function exportPayrollToExcel(month, rows) {
+// tag (optional) is added to the file name, e.g. 'paid-2026-12-25' for a filtered export.
+export function exportPayrollToExcel(month, rows, tag = '') {
   const [y, m] = String(month || '').split('-').map(Number)
   const monthEnd = (y && m) ? `${m}/${new Date(y, m, 0).getDate()}/${y}` : (month || '')
   const out = (rows || []).map((r, i) => ({
@@ -104,13 +105,13 @@ export function exportPayrollToExcel(month, rows) {
   ws['!cols'] = [{ wch: 5 }, { wch: 11 }, { wch: 26 }, { wch: 16 }, { wch: 10 }, { wch: 30 }, { wch: 10 }, { wch: 24 }, { wch: 15 }, { wch: 12 }]
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(wb, ws, (y && m) ? new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long' }) : 'Payroll')
-  XLSX.writeFile(wb, `learning-tree-payroll-${month}.xlsx`)
+  XLSX.writeFile(wb, `learning-tree-payroll-${month}${tag ? `-${tag}` : ''}.xlsx`)
 }
 
 // A payroll quarter: every evaluation in its three payroll months (with a subtotal after
 // each month and a quarter total), plus a per-evaluator summary sheet.
 // months: [{ month: 'YYYY-MM', rows: [...same shape as exportPayrollToExcel rows] }]
-export function exportPayrollQuarterToExcel(quarter, label, months) {
+export function exportPayrollQuarterToExcel(quarter, label, months, tag = '') {
   const monthName = ym => { const [y, m] = String(ym || '').split('-').map(Number); return (y && m) ? new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : (ym || '') }
   const sum = rows => rows.reduce((n, r) => n + Number(r.amount || 0), 0)
   const blank = { '#': '', 'Payroll Month': '', 'Evaluator': '', 'Field': '', 'Case #': '', 'Student Name': '', 'Earnings': '', 'Preferred Payment Method': '', 'Report Received': '', 'Date Paid': '' }
@@ -160,7 +161,7 @@ export function exportPayrollQuarterToExcel(quarter, label, months) {
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(wb, ws, 'All evaluations')
   XLSX.utils.book_append_sheet(wb, ws2, 'By evaluator')
-  XLSX.writeFile(wb, `learning-tree-payroll-${quarter}.xlsx`)
+  XLSX.writeFile(wb, `learning-tree-payroll-${quarter}${tag ? `-${tag}` : ''}.xlsx`)
 }
 
 // One evaluator's evaluations for a year (rows from the Payroll "By Evaluator" view).

@@ -3570,6 +3570,22 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
     evaluator: l.evaluator, field: l.field, case_number: l.case_number, student: l.student,
     payment_method: l.method, amount: l.amount, report_received: l.received, date_paid: paidFor(l) || '',
   }))
+  // Export only the evaluations the filters leave on screen, in the table's order.
+  const filtersOn = !!payEval || payFields.length > 0 || payStatus !== 'all' || !!payPaidDate
+  const exportFiltered = () => {
+    const toRow = l => ({ evaluator: l.evaluator, field: l.field, case_number: l.case_number, student: l.student,
+      payment_method: l.method, amount: l.amount, report_received: l.received, date_paid: paidOf(l.id) || '' })
+    const slug = v => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+    const tag = [
+      payPaidDate ? (payPaidDate === 'none' ? 'not-paid' : `paid-${payPaidDate}`) : '',
+      !payPaidDate && payStatus !== 'all' ? payStatus : '',
+      payEval ? slug(payEval) : '',
+      payFields.length ? slug(payFields.join(' ')) : '',
+    ].filter(Boolean).join('-') || 'filtered'
+    if (isQuarter) exportPayrollQuarterToExcel(quarter, `${payrollQuarterLabel(quarter)} (filtered)`,
+      periodMonths.map(m => ({ month: m, rows: sortedLines.filter(l => lineMonth(l) === m).map(toRow) })), tag)
+    else exportPayrollToExcel(month, sortedLines.map(toRow), tag)
+  }
   async function archiveMonth(m, paidFor) {
     const rows = archiveRowsFor(m, paidFor)
     const { error } = await supabase.from('payroll_archives').upsert({
@@ -3970,7 +3986,13 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
             title={isQuarter ? 'Every evaluation in the quarter with monthly subtotals, plus a per-evaluator summary sheet' : undefined}
             onClick={() => isQuarter
               ? exportPayrollQuarterToExcel(quarter, payrollQuarterLabel(quarter), periodMonths.map(m => ({ month: m, rows: archiveRowsFor(m) })))
-              : exportPayrollToExcel(month, archiveRowsFor(month))}>⬇ Export {isQuarter ? 'quarter' : ''} to Excel</button>
+              : exportPayrollToExcel(month, archiveRowsFor(month))}>⬇ Export {isQuarter ? 'quarter' : 'month'} to Excel</button>
+          {filtersOn && (
+            <button className="btn btn-secondary btn-sm" disabled={visibleLines.length === 0} onClick={exportFiltered}
+              title="Download only the evaluations the filters are showing now">
+              ⬇ Export filtered ({visibleLines.length} · ${sumOf(visibleLines).toLocaleString()})
+            </button>
+          )}
         </div>
         {monthAllPaid && !monthArchive && <div className="alert alert-success">Every evaluation for {monthLabel(month)} is paid. Click <strong>Archive month</strong> to file it below.</div>}
         <div className="tbl-wrap sticky-head">
