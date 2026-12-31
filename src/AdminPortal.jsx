@@ -3741,7 +3741,10 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
   // paid-but-not-yet-announced line in the month. Lines that are unpaid or already
   // announced are skipped either way.
   const notifySelected = pickedVisible.length > 0
-  const notifyPool = notifySelected ? pickedVisible : monthLines
+  // With no ticks, the "Date paid" filter narrows it to the lines paid on that date.
+  const notifyDate = payPaidDate && payPaidDate !== 'none' ? payPaidDate : ''
+  const notifyPool = notifySelected ? pickedVisible
+    : payPaidDate ? monthLines.filter(l => notifyDate && paidDay(l) === notifyDate) : monthLines
   const notifyGroups = (() => {
     const m = new Map()
     for (const l of notifyPool) {
@@ -4074,7 +4077,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
               ? (notifyLineCount === 0 ? 'None of the ticked rows is a paid evaluation that still needs announcing' : 'Post a "Payment sent" notice only to the evaluators on the ticked rows')
               : (notifyLineCount === 0 ? 'No paid evaluations in this month are waiting to be announced' : 'No rows ticked — this notifies every evaluator in the month with a paid evaluation not yet announced. Tick rows to notify just those.')}
             onClick={() => setNotifyOpen(true)}>
-            🔔 {notifySelected ? `Notify selected (${notifyGroups.length} evaluator${notifyGroups.length === 1 ? '' : 's'})` : `Notify all paid (${notifyGroups.length} evaluator${notifyGroups.length === 1 ? '' : 's'})`}
+            🔔 {notifySelected ? `Notify selected (${notifyGroups.length} evaluator${notifyGroups.length === 1 ? '' : 's'})` : `Notify ${notifyDate ? `paid ${fmtDate(notifyDate)}` : 'all paid'} (${notifyGroups.length} evaluator${notifyGroups.length === 1 ? '' : 's'})`}
           </button>
           {(monthAllPaid || monthArchive) && (
             <button className="btn btn-secondary btn-sm" disabled={busy} onClick={archiveNow}
@@ -4294,7 +4297,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
             <div style={{ fontSize: 13, color: '#444', marginBottom: 10 }}>
               {notifySelected
                 ? <><strong>Only the evaluators on the rows you ticked</strong> will get a notice — </>
-                : <><strong>No rows are ticked</strong>, so every evaluator in {monthLabel(month)} with a paid, not-yet-announced evaluation will get a notice — </>}
+                : <><strong>No rows are ticked</strong>, so every evaluator in {monthLabel(month)} with a{notifyDate ? <> not-yet-announced evaluation <strong>paid {fmtDate(notifyDate)}</strong></> : ' paid, not-yet-announced evaluation'} will get a notice — </>}
               a <strong>“Payment sent”</strong> notice in the portal of{' '}
               <strong>{notifyGroups.length} evaluator{notifyGroups.length === 1 ? '' : 's'}</strong> covering{' '}
               <strong>{notifyLineCount} paid evaluation{notifyLineCount === 1 ? '' : 's'}</strong>. Each evaluator is also <strong>emailed</strong> at their address on file, listing every case and amount.
