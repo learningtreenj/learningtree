@@ -4101,10 +4101,11 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
               <th style={{ width: 30 }}><input type="checkbox" checked={allUnpaidPicked} onChange={toggleAll} disabled={visibleUnpaid.length === 0} title="Select all unpaid shown" /></th>
               {sortTh('evaluator', 'Evaluator')}{fieldTh}<th>Case #</th>{sortTh('student', 'Student Name')}<th>Payment Method</th>
               <th style={{ textAlign: 'right' }}>Earnings</th><th>Report Rec'd</th><th>Date Paid</th>
+              <th title="Whether the evaluator has been sent the payment notice and email (Notify paid evaluators)">Notified</th>
               {isQuarter && <th title="The payroll month this evaluation is paid in">Month</th>}
             </tr></thead>
             <tbody>
-              {visibleLines.length === 0 && <tr><td colSpan={isQuarter ? 10 : 9} style={{ color: '#888' }}>{monthLines.length === 0 ? 'No reports received in this payroll period yet.' : 'No evaluations match these filters.'}</td></tr>}
+              {visibleLines.length === 0 && <tr><td colSpan={isQuarter ? 11 : 10} style={{ color: '#888' }}>{monthLines.length === 0 ? 'No reports received in this payroll period yet.' : 'No evaluations match these filters.'}</td></tr>}
               {sortedLines.map((l, i) => {
                 const paid = paidOf(l.id)
                 // When sorted by field, start each field with a group header + subtotal.
@@ -4119,7 +4120,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
                         {l.field} <span style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0, color: 'var(--muted)' }}>· {groupLines.length} evaluation{groupLines.length === 1 ? '' : 's'}</span>
                       </td>
                       <td style={{ textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>${sumOf(groupLines).toLocaleString()}</td>
-                      <td></td><td></td>{isQuarter && <td></td>}
+                      <td></td><td></td><td></td>{isQuarter && <td></td>}
                     </tr>
                   )}
                   <tr style={{ background: picked.has(l.id) ? 'var(--accent-light)' : undefined }}>
@@ -4160,6 +4161,14 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
                         </span>
                       )}
                     </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      {(() => {
+                        const when = l.notified || (justNotified.has(l.id) ? new Date().toISOString() : null)
+                        if (when) return <span className="badge-s s-scheduled" title="Payment notice and email sent">✓ Notified {fmtDate(localISO(new Date(when)))}</span>
+                        if (paid) return <span className="badge-s s-pending" title="Marked paid, but the evaluator hasn't been told yet — use Notify paid evaluators">Not yet</span>
+                        return <span style={{ color: 'var(--muted)' }}>—</span>
+                      })()}
+                    </td>
                     {isQuarter && <td style={{ whiteSpace: 'nowrap', color: '#555' }}>{monthLabel(lineMonth(l))}</td>}
                   </tr>
                   </Fragment>
@@ -4168,7 +4177,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
               {visibleLines.length > 0 && (
                 <tr style={{ fontWeight: 700, background: '#f0f2f5' }}>
                   <td></td><td colSpan={5}>Total — {visibleLines.length} evaluation{visibleLines.length === 1 ? '' : 's'} shown</td>
-                  <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${sumOf(visibleLines).toLocaleString()}</td><td></td><td></td>{isQuarter && <td></td>}
+                  <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${sumOf(visibleLines).toLocaleString()}</td><td></td><td></td><td></td>{isQuarter && <td></td>}
                 </tr>
               )}
             </tbody>
