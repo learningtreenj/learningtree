@@ -4308,6 +4308,10 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
                 </div>
               ))}
             </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '6px 10px', margin: '-8px 0 14px', fontSize: 13, fontWeight: 700, background: '#f0f2f5', borderRadius: 6 }}>
+              <span>Total — {notifyGroups.length} evaluator{notifyGroups.length === 1 ? '' : 's'}</span>
+              <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{notifyLineCount} · ${notifyGroups.reduce((n, g) => n + sumOf(g.lines), 0).toLocaleString()}</span>
+            </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button className="btn btn-ghost" disabled={busy} onClick={() => setNotifyOpen(false)}>No, go back</button>
               <button className="btn btn-primary" disabled={busy} onClick={sendPaidNotifications}>{busy ? 'Sending…' : 'Yes, send'}</button>
