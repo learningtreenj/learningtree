@@ -453,7 +453,8 @@ export default function AdminPortal({ user }) {
       {screen === 'interpreters' && <InterpreterRequests contractors={contractors} />}
       {screen === 'contractors' && <>
         <EvaluatorRules contractors={contractors} rules={evalRules} onChanged={load} />
-        <ContractorList contractors={contractors} assignments={assignments} onChanged={load}
+        <ContractorList contractors={contractors} assignments={assignments} earnings={earnings} onChanged={load}
+          onOpenCase={id => { const c = cases.find(x => x.id === id); if (c) { setSelectedCase(c); setScreen('casedetail') } }}
           languageFilter={contractorLang} onClearLanguageFilter={() => setContractorLang(null)} />
       </>}
       {screen === 'qa' && <QaQueue assignments={assignments} qaByAssignment={qaByAssignment} earnings={earnings} onChanged={load} />}
@@ -2534,12 +2535,103 @@ function EvaluatorRules({ contractors, rules, onChanged }) {
   )
 }
 
-function ContractorList({ contractors, assignments, onChanged, languageFilter = null, onClearLanguageFilter }) {
+// ── One contractor's history: every case they've had, what they earned and what's been paid ──
+function ContractorHistory({ contractor: k, assignments, earnings = [], onBack, onOpenCase }) {
+  const [year, setYear] = useState('')
+  const earningByAsg = useMemo(() => new Map(earnings.map(e => [e.assignment_id, e])), [earnings])
+  const rows = useMemo(() => assignments
+    .filter(a => a.contractor_id === k.identifier)
+    .map(a => {
+      const e = earningByAsg.get(a.id)
+      const submitted = a.submitted_at ? receivedISO(a.submitted_at) : ''
+      const declined = (a.acceptance_status || '').toLowerCase() === 'declined'
+      const status = declined ? 'Declined' : submitted ? 'Submitted' : (a.acceptance_status || '').toLowerCase() === 'accepted' ? 'Accepted' : (a.status || 'Assigned')
+      // Recorded earning if there is one; a submitted report without one is estimated at the current rate.
+      const amount = e ? Number(e.amount || 0) : (submitted ? parseRate(k.current_rate) : null)
+      const when = submitted || (a.report_due_date ? String(a.report_due_date).slice(0, 10) : '') || (a.Cases?.Report_Due_date ? String(a.Cases.Report_Due_date).slice(0, 10) : '')
+      return {
+        id: a.id, case_id: a.case_id, case_number: a.Cases?.case_number || '', student: a.Cases?.Student_name || '',
+        district: a.Cases?.School_district || '', language: a.Cases?.Language || '', evalType: a.eval_type || '—',
+        status, due: a.report_due_date ? String(a.report_due_date).slice(0, 10) : '', submitted, amount,
+        estimated: !e && amount != null, paid: a.paid_date ? String(a.paid_date).slice(0, 10) : '', note: e?.note || '',
+        year: when ? when.slice(0, 4) : '',
+      }
+    })
+    .sort((x, y) => (y.case_number || '').localeCompare(x.case_number || '') || x.evalType.localeCompare(y.evalType)),
+  [assignments, earningByAsg, k])
+  const years = [...new Set(rows.map(r => r.year).filter(Boolean))].sort().reverse()
+  const shown = year ? rows.filter(r => r.year === year) : rows
+  const done = shown.filter(r => r.submitted)
+  const earned = done.reduce((n, r) => n + (r.amount || 0), 0)
+  const paid = done.filter(r => r.paid).reduce((n, r) => n + (r.amount || 0), 0)
+  const open = shown.filter(r => !r.submitted && r.status !== 'Declined').length
+  const caseCount = new Set(shown.map(r => r.case_id)).size
+  const money = v => `$${Number(v || 0).toLocaleString()}`
+  const statusCls = st => st === 'Submitted' ? 's-submitted' : st === 'Declined' ? 's-overdue' : st === 'Accepted' ? 's-scheduled' : 's-assigned'
+  return (
+    <div className="card">
+      <div className="sec-head">
+        <h3>📁 {k.name} — case history</h3>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <select value={year} onChange={e => setYear(e.target.value)} title="Show one year only">
+            <option value="">All years</option>
+            {years.map(y => <option key={y} value={y}>{y}</option>)}
+          </select>
+          <button className="btn btn-ghost btn-sm" onClick={onBack}>← Back to contractors</button>
+        </div>
+      </div>
+      <div style={{ fontSize: 13, color: '#555', marginBottom: 12, display: 'flex', flexWrap: 'wrap', gap: 16 }}>
+        <span>{k.field || '—'}</span>
+        <span>{[k.language, k.language_2].filter(Boolean).join(', ') || '—'}</span>
+        <span>Rate {k.current_rate ? money(parseRate(k.current_rate)) : '—'}</span>
+        {k.preferred_payment_method && <span>{k.preferred_payment_method}</span>}
+        {k.email && <span>{k.email}</span>}
+        {k.phone && <span>{k.phone}</span>}
+      </div>
+      <div className="stat-grid stat-grid-5" style={{ marginBottom: 14 }}>
+        <StatCard num={caseCount} label="Cases" />
+        <StatCard num={done.length} label="Reports submitted" />
+        <StatCard num={open} label="Open evaluations" color={open ? 'accent' : undefined} />
+        <StatCard num={money(earned)} label="Earned" />
+        <StatCard num={money(paid)} label={`Paid · ${money(earned - paid)} unpaid`} color="green" />
+      </div>
+      {shown.length === 0 ? <p style={{ color: 'var(--muted)' }}>No cases{year ? ` in ${year}` : ''}.</p> : (
+        <div className="tbl-wrap">
+          <table>
+            <thead><tr><th>Case</th><th>Student</th><th>District</th><th>Language</th><th>Evaluation</th><th>Status</th><th>Report due</th><th>Report received</th><th style={{ textAlign: 'right' }}>Earning</th><th>Paid</th></tr></thead>
+            <tbody>
+              {shown.map(r => (
+                <tr key={r.id}>
+                  <td style={{ whiteSpace: 'nowrap' }}><span className="tbl-link" onClick={() => onOpenCase && onOpenCase(r.case_id)}>{r.case_number || '—'}</span></td>
+                  <td><span className="tbl-link" onClick={() => onOpenCase && onOpenCase(r.case_id)}>{r.student || '—'}</span></td>
+                  <td>{r.district || '—'}</td>
+                  <td>{r.language || '—'}</td>
+                  <td>{r.evalType}</td>
+                  <td><span className={`badge-s ${statusCls(r.status)}`}>{r.status}</span></td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{r.due ? fmtDate(r.due) : '—'}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{r.submitted ? fmtDate(r.submitted) : '—'}</td>
+                  <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }} title={r.estimated ? 'Estimated at the current rate — no earning recorded' : (r.note || undefined)}>
+                    {r.amount == null ? '—' : <>{money(r.amount)}{r.estimated && <span style={{ color: 'var(--muted)', fontSize: 11 }}> est.</span>}</>}
+                    {r.note && <div style={{ fontSize: 11, color: '#92400e', maxWidth: 220, marginLeft: 'auto', whiteSpace: 'normal' }}>{r.note}</div>}
+                  </td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{r.paid ? <span className="badge-s s-completed">Paid {fmtDate(r.paid)}</span> : r.submitted ? <span className="badge-s s-pending">Unpaid</span> : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ContractorList({ contractors, assignments, earnings = [], onOpenCase, onChanged, languageFilter = null, onClearLanguageFilter }) {
   const [q, setQ] = useState('')
   const [msg, setMsg] = useState(null)
   const [inviting, setInviting] = useState(null)
   const [editing, setEditing] = useState(null)   // the contractor being edited, or null
   const [creating, setCreating] = useState(false) // true when adding a new contractor
+  const [viewing, setViewing] = useState(null)    // contractor whose case history is open, or null
   function startCreate() {
     setForm({ name: '', email: '', phone: '', company_name: '', fields: [], languages: [], county: '',
       address: '', zip_code: '', current_rate: '', preferred_payment_method: '', w9_on_file: false, criminal_history_done: false, NJDOE_submitted: '', active: true })
@@ -2667,6 +2759,11 @@ function ContractorList({ contractors, assignments, onChanged, languageFilter = 
     .filter(k =>
       `${k.name || ''} ${k.email || ''} ${k.field || ''} ${k.language || ''} ${k.language_2 || ''} ${k.county || ''}`.toLowerCase().includes(q.toLowerCase()))
 
+  if (viewing) {
+    const k = contractors.find(x => x.identifier === viewing)
+    if (k) return <ContractorHistory contractor={k} assignments={assignments} earnings={earnings} onBack={() => setViewing(null)} onOpenCase={onOpenCase} />
+  }
+
   // ── Edit / create form ──
   if (editing || creating) {
     return (
@@ -2757,7 +2854,7 @@ function ContractorList({ contractors, assignments, onChanged, languageFilter = 
               const isActive = k.active !== false
               return (
               <tr key={k.identifier} style={isActive ? undefined : { background: 'var(--gray-bg, #f1efe8)', color: 'var(--muted, #888)' }}>
-                <td style={{ fontWeight: 600 }}>{k.name}<div style={{ fontWeight: 400, fontSize: 11, color: '#888' }}>{k.email}</div></td>
+                <td style={{ fontWeight: 600 }}><span className="tbl-link" title="See every case and earning" onClick={() => { setMsg(null); setViewing(k.identifier) }}>{k.name}</span><div style={{ fontWeight: 400, fontSize: 11, color: '#888' }}>{k.email}</div></td>
                 <td>{k.field || '—'}</td>
                 <td>{[k.language, k.language_2].filter(Boolean).join(', ') || '—'}</td>
                 <td>{k.county || '—'}</td>
@@ -3418,6 +3515,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
         notified: a.paid_notified_at || null,   // when the evaluator was told this line was paid
         // Approved reports carry a recorded earning; otherwise use the evaluator's current rate.
         amount: e ? Number(e.amount || 0) : parseRate(k.current_rate),
+        note: e?.note || '',   // explanation of a one-time adjustment to this line, if any
       }
     }), [assignments, contractorById, earningByAsg])
   const lineSort = (x, y) => x.field.localeCompare(y.field) || x.evaluator.localeCompare(y.evaluator) || x.student.localeCompare(y.student)
@@ -3669,14 +3767,16 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
     const rows = notifyGroups.map(g => {
       const total = sumOf(g.lines)
       const dates = [...new Set(g.lines.map(l => l.paid))]
+      const notes = g.lines.filter(l => l.note).map(l => `${l.case_number || l.student}${l.field ? ` (${l.field})` : ''}: ${l.note}`)
       return {
         contractor_id: g.contractor_id, kind: 'payment',
         title: `Payment sent — ${monthLabel(month)} payroll`,
         body: `You were paid $${total.toLocaleString()} for ${g.lines.length} evaluation${g.lines.length === 1 ? '' : 's'}`
-          + (dates.length === 1 ? ` on ${fmtDate(dates[0])}` : '') + (g.method ? ` via ${g.method}` : '') + '.',
+          + (dates.length === 1 ? ` on ${fmtDate(dates[0])}` : '') + (g.method ? ` via ${g.method}` : '') + '.'
+          + (notes.length ? ` Note — ${notes.join(' ')}` : ''),
         details: {
           month, total,
-          lines: g.lines.map(l => ({ case_number: l.case_number, student: l.student, field: l.field, amount: l.amount, date_paid: l.paid })),
+          lines: g.lines.map(l => ({ case_number: l.case_number, student: l.student, field: l.field, amount: l.amount, date_paid: l.paid, ...(l.note ? { note: l.note } : {}) })),
         },
       }
     })
@@ -3865,7 +3965,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
                         <td>{assignmentById.get(l.id)?.Cases?.School_district || '—'}</td>
                         <td>{l.field}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(l.received)}</td>
-                        <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${Number(l.amount || 0).toLocaleString()}</td>
+                        <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }} title={l.note || undefined}>${Number(l.amount || 0).toLocaleString()}{l.note && <div style={{ fontSize: 11, color: '#92400e', fontVariantNumeric: 'normal', maxWidth: 220, marginLeft: 'auto', whiteSpace: 'normal' }}>{l.note}</div>}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>{paid ? <span className="badge-s s-completed">Paid {fmtDate(paid)}</span> : <span className="badge-s s-pending">Unpaid</span>}</td>
                       </tr>
                     )
@@ -4037,7 +4137,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
                         {l.method && !PAYMENT_METHODS.includes(l.method) && <option value={l.method}>{l.method}</option>}
                       </select>
                     </td>
-                    <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${Number(l.amount || 0).toLocaleString()}</td>
+                    <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }} title={l.note || undefined}>${Number(l.amount || 0).toLocaleString()}{l.note && <div style={{ fontSize: 11, color: '#92400e', fontVariantNumeric: 'normal', maxWidth: 220, marginLeft: 'auto', whiteSpace: 'normal' }}>{l.note}</div>}</td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       {editRecvId === l.id ? (
                         <DateEdit value={l.received} disabled={busy}
