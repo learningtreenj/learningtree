@@ -375,11 +375,12 @@ export default function AdminPortal({ user }) {
   const [selectedCase, setSelectedCase] = useState(null)
   const [contractorLang, setContractorLang] = useState(null) // language filter from dashboard click
   const [evalRules, setEvalRules] = useState([])              // office rules about evaluators (evaluator_rules)
+  const [services, setServices] = useState([])                // ad-hoc services (adhoc_services)
   const [loading, setLoading] = useState(true)
 
   async function load() {
     setLoading(true)
-    const [c, a, k, i, q, e, b, m, r] = await Promise.all([
+    const [c, a, k, i, q, e, b, m, r, sv] = await Promise.all([
       fetchAll(() => supabase.from('Cases').select('*').order('id', { ascending: false })),
       fetchAll(() => supabase.from('Assignments').select('*, Contractors(identifier, name, current_rate, email), Cases(id, case_number, Student_name, School_district, Language, County, district_paid, district_payment_date, invoice_seq, Report_Due_date, sent_to_district_at)').order('report_due_date', { ascending: true, nullsFirst: false }).order('id')),
       fetchAll(() => supabase.from('Contractors').select('*').order('name').order('identifier')),
@@ -389,8 +390,10 @@ export default function AdminPortal({ user }) {
       fetchAll(() => supabase.from('payment_batches').select('*').order('id', { ascending: false })),
       fetchAll(() => supabase.from('email_log').select('*').order('sent_at', { ascending: false })),
       fetchAll(() => supabase.from('evaluator_rules').select('*').order('id')),
+      fetchAll(() => supabase.from('adhoc_services').select('*').order('id')),
     ])
     setEvalRules(r.data || [])
+    setServices(sv.data || [])
     setCases(c.data || []); setAssignments(a.data || []); setContractors(k.data || []); setInvoices(i.data || [])
     setQaReviews(q.data || []); setEarnings(e.data || []); setBatches(b.data || []); setEmailLog(m.data || [])
     setLoading(false)
@@ -418,6 +421,7 @@ export default function AdminPortal({ user }) {
       { id: 'cases', icon: '📋', label: 'Cases', badge: dueSoonCaseCount || null },
       { id: 'contractors', icon: '👥', label: 'Contractors' },
       { id: 'interpreters', icon: '🗣️', label: 'Interpreters' },
+      { id: 'adhoc', icon: '🧩', label: 'Ad-hoc Services', badge: services.filter(s => s.office_attention || s.status === 'awaiting_office').length || null },
     ]},
     { label: 'Documents & Finance', items: [
       { id: 'qa', icon: '🔍', label: 'Report Review', badge: awaitingQa.length || null },
@@ -431,7 +435,7 @@ export default function AdminPortal({ user }) {
     ]},
   ]
 
-  const titles = { dashboard: 'Dashboard', referral: 'New Referral Intake', cases: 'Cases', casedetail: 'Case Detail', contractors: 'Contractors', interpreters: 'Translators & Interpreters', qa: 'Report Review & QA', invoices: 'Client Invoices', payroll: 'Payroll & Payment Batches', rates: 'Language Rate Table', due: 'Due Date Monitor', emaillog: 'Email Log' }
+  const titles = { dashboard: 'Dashboard', referral: 'New Referral Intake', cases: 'Cases', casedetail: 'Case Detail', contractors: 'Contractors', interpreters: 'Translators & Interpreters', adhoc: 'Ad-hoc Services', qa: 'Report Review & QA', invoices: 'Client Invoices', payroll: 'Payroll & Payment Batches', rates: 'Language Rate Table', due: 'Due Date Monitor', emaillog: 'Email Log' }
 
   return (
     <Shell brand="BEval Portal" sub="Admin / Coordinator"
@@ -449,17 +453,19 @@ export default function AdminPortal({ user }) {
       {screen === 'cases' && <CaseList cases={cases} assignments={assignments} contractors={contractors} evalRules={evalRules} earnings={earnings} batches={batches} invoices={invoices} loading={loading}
         onOpen={c => { setSelectedCase(c); setScreen('casedetail') }} onChanged={load} />}
       {screen === 'casedetail' && selectedCase && <CaseDetail caseRow={selectedCase} assignments={assignments.filter(a => a.case_id === selectedCase.id)}
-        allAssignments={assignments} contractors={contractors} evalRules={evalRules} qaByAssignment={qaByAssignment} earnings={earnings} onBack={() => setScreen('cases')} onChanged={load} />}
+        allAssignments={assignments} contractors={contractors} evalRules={evalRules} qaByAssignment={qaByAssignment} earnings={earnings} services={services} invoices={invoices} onBack={() => setScreen('cases')} onChanged={load} />}
       {screen === 'interpreters' && <InterpreterRequests contractors={contractors} />}
+      {screen === 'adhoc' && <AdhocServicesAdmin services={services} assignments={assignments} contractors={contractors} cases={cases} invoices={invoices} onChanged={load}
+        onOpenCase={id => { const c = cases.find(x => x.id === id); if (c) { setSelectedCase(c); setScreen('casedetail') } }} />}
       {screen === 'contractors' && <>
         <EvaluatorRules contractors={contractors} rules={evalRules} onChanged={load} />
-        <ContractorList contractors={contractors} assignments={assignments} earnings={earnings} onChanged={load}
+        <ContractorList contractors={contractors} assignments={assignments} earnings={earnings} services={services} onChanged={load}
           onOpenCase={id => { const c = cases.find(x => x.id === id); if (c) { setSelectedCase(c); setScreen('casedetail') } }}
           languageFilter={contractorLang} onClearLanguageFilter={() => setContractorLang(null)} />
       </>}
       {screen === 'qa' && <QaQueue assignments={assignments} qaByAssignment={qaByAssignment} earnings={earnings} onChanged={load} />}
-      {screen === 'invoices' && <InvoiceList invoices={invoices} cases={cases} assignments={assignments} earnings={earnings} onChanged={load} />}
-      {screen === 'payroll' && <Payroll assignments={assignments} earnings={earnings} batches={batches} contractors={contractors} onChanged={load}
+      {screen === 'invoices' && <InvoiceList invoices={invoices} cases={cases} assignments={assignments} earnings={earnings} services={services} onChanged={load} />}
+      {screen === 'payroll' && <Payroll assignments={assignments} earnings={earnings} services={services} batches={batches} contractors={contractors} onChanged={load}
         onOpenCase={id => { const c = cases.find(x => x.id === id); if (c) { setSelectedCase(c); setScreen('casedetail') } }} />}
       {screen === 'rates' && <RateTable />}
       {screen === 'due' && <DueMonitor assignments={openAssignments} onOpenCase={id => { const c = cases.find(x => x.id === id); if (c) { setSelectedCase(c); setScreen('casedetail') } }} />}
@@ -1713,7 +1719,260 @@ function CaseList({ cases, assignments, contractors = [], evalRules = [], earnin
   )
 }
 
-function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRules = [], qaByAssignment, earnings = [], onBack, onChanged }) {
+// ── Ad-hoc services: translation, interpreting or other work an evaluator does on a case ──
+// rate = what the evaluator is paid; bill_amount = what the district is billed (blank = same).
+// The database (adhoc_services triggers) keeps the evaluator's earning, the case invoice and the
+// evaluator's portal notices in step; this is just the office's view and controls.
+const ADHOC_TYPES = ['Translation', 'Interpreting', 'Other']
+const ADHOC_STATUS = {
+  awaiting_evaluator: ['Awaiting evaluator', 's-pending'],
+  awaiting_office: ['Needs office approval', 's-overdue'],
+  accepted: ['Accepted', 's-scheduled'],
+  completed: ['Done', 's-completed'],
+  declined: ['Declined', 's-unassigned'],
+  rejected: ['Not approved', 's-unassigned'],
+  cancelled: ['Cancelled', 's-unassigned'],
+}
+const ADHOC_CLOSED = ['declined', 'rejected', 'cancelled']
+function adhocLabel(s) {
+  const d = String(s?.description || '').trim()
+  if (s?.service_type === 'Other') return d || 'Other service'
+  return d ? `${s.service_type} — ${d}` : (s?.service_type || 'Service')
+}
+const adhocMoney = v => `$${Number(v || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+const adhocBill = s => (s.bill_amount != null ? Number(s.bill_amount) : Number(s.rate || 0))
+
+function AdhocStatus({ s }) {
+  const [label, cls] = ADHOC_STATUS[s.status] || [s.status, '']
+  return <span className={`badge-s ${cls}`} style={{ whiteSpace: 'nowrap' }}>{label}</span>
+}
+
+function AdhocChip({ s, active, onClick }) {
+  const [label, cls] = ADHOC_STATUS[s.status] || [s.status, '']
+  return (
+    <div onClick={onClick} title={`${adhocLabel(s)} — ${adhocMoney(s.rate)} · ${label}. Click to manage.`}
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', fontSize: 11.5, padding: '2px 8px', borderRadius: 999, margin: '0 4px 3px 0',
+        border: `1px solid ${active ? 'var(--accent)' : 'var(--border)'}`, background: active ? 'var(--accent-light)' : '#fff',
+        opacity: ADHOC_CLOSED.includes(s.status) ? 0.55 : 1, whiteSpace: 'nowrap', maxWidth: 230 }}>
+      {(s.office_attention || s.needs_billing) && <span style={{ color: 'var(--red)' }} title={s.needs_billing ? 'Needs separate billing' : 'New from the evaluator'}>●</span>}
+      <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{s.service_type === 'Other' ? (s.description || 'Other') : s.service_type}</strong>
+      <span style={{ fontVariantNumeric: 'tabular-nums' }}>{adhocMoney(s.rate)}</span>
+      <span className={`badge-s ${cls}`} style={{ fontSize: 10, padding: '0 6px' }}>{label}</span>
+    </div>
+  )
+}
+
+// Add a service for an assignment (svc = null), or manage an existing one.
+function AdhocEditor({ svc, assignment, contractorName, invoiceNumber, onSaved, onClose }) {
+  const adding = !svc
+  const [f, setF] = useState(() => ({
+    service_type: svc?.service_type || 'Translation', description: svc?.description || '',
+    rate: svc ? String(svc.rate ?? '') : '', bill: svc?.bill_amount != null ? String(svc.bill_amount) : '', done: false,
+  }))
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState(null)
+  const set = (k, v) => setF(p => ({ ...p, [k]: v }))
+  const paid = !!svc?.paid_date
+  const num = v => (String(v).trim() === '' ? null : Number(String(v).replace(/[$,\s]/g, '')))
+  const billVal = num(f.bill)
+  const fieldsChanged = !adding && (f.service_type !== svc.service_type || (f.description || '').trim() !== (svc.description || '')
+    || num(f.rate) !== Number(svc.rate) || billVal !== (svc.bill_amount == null ? null : Number(svc.bill_amount)))
+
+  function fields() {
+    const rate = num(f.rate)
+    if (rate == null || !Number.isFinite(rate) || rate < 0) { setErr('Enter the rate the evaluator is paid.'); return null }
+    if (billVal != null && (!Number.isFinite(billVal) || billVal < 0)) { setErr('The district amount must be a number (or blank for the same as the rate).'); return null }
+    if (f.service_type === 'Other' && !f.description.trim()) { setErr('Describe the service.'); return null }
+    return { service_type: f.service_type, description: f.description.trim() || null, rate, bill_amount: billVal }
+  }
+  async function run(action, okText) {
+    setBusy(true); setErr(null)
+    const { error } = await action()
+    setBusy(false)
+    if (error) { setErr(error.message); return }
+    onSaved(okText)
+  }
+  const update = (patch, okText) => run(() => supabase.from('adhoc_services').update(patch).eq('id', svc.id), okText)
+  const label = svc ? adhocLabel(svc) : ''
+  const withEdits = patch => {
+    if (!fieldsChanged) return patch
+    const x = fields(); return x ? { ...x, ...patch } : null
+  }
+  const act = (patch, okText) => { const p = withEdits(patch); if (p) update(p, okText) }
+
+  const inp = { padding: '4px 6px', fontSize: 13, border: '1px solid var(--border)', borderRadius: 5 }
+  const lbl = { fontSize: 12, color: '#555' }
+  return (
+    <div>
+      <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
+        🧩 {adding ? `Add an ad-hoc service — ${contractorName || 'evaluator'}` : `${label} — ${contractorName || 'evaluator'}`}
+        {!adding && <span style={{ marginLeft: 8 }}><AdhocStatus s={svc} /></span>}
+      </div>
+      {!adding && (
+        <div style={{ fontSize: 12, color: '#555', marginBottom: 8, display: 'flex', flexWrap: 'wrap', gap: 14 }}>
+          <span>Added by {svc.added_by === 'contractor' ? 'the evaluator' : 'the office'} {fmtDate(svc.created_at)}</span>
+          {svc.completed_at && <span>Done {fmtDate(svc.completed_at)}</span>}
+          {svc.decline_reason && <span>Reason: {svc.decline_reason}</span>}
+          {svc.status === 'awaiting_office' && svc.done_requested && <span>The evaluator says it's already done</span>}
+          {svc.status === 'completed' && (svc.invoice_id
+            ? <span>Billed on invoice {invoiceNumber || ''} ({adhocMoney(svc.invoiced_amount)})</span>
+            : svc.needs_billing ? <span style={{ color: 'var(--red)', fontWeight: 600 }}>⚠ The case invoice was already sent — bill this separately</span>
+              : <span>Added to the case invoice when it's created</span>)}
+          {svc.status === 'completed' && <span>{svc.paid_date ? `Paid ${fmtDate(svc.paid_date)}${svc.paid_notified_at ? ' · notified' : ''}` : 'In Payroll · unpaid'}</span>}
+        </div>
+      )}
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
+        <label style={lbl}>Service<br />
+          <select value={f.service_type} disabled={busy || paid} onChange={e => set('service_type', e.target.value)} style={inp}>
+            {ADHOC_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+          </select></label>
+        <label style={lbl}>{f.service_type === 'Other' ? 'What is it? *' : 'Details'}<br />
+          <input value={f.description} disabled={busy} onChange={e => set('description', e.target.value)} placeholder={f.service_type === 'Translation' ? 'e.g. report into Spanish' : f.service_type === 'Interpreting' ? 'e.g. IEP meeting' : 'Describe the service'} style={{ ...inp, width: 190 }} /></label>
+        <label style={lbl}>Evaluator paid *<br />
+          <input value={f.rate} disabled={busy || paid} onChange={e => set('rate', e.target.value)} placeholder="$" inputMode="decimal" style={{ ...inp, width: 80 }} /></label>
+        <label style={lbl} title="What the district is billed. Leave blank to bill the same as the evaluator's rate.">Bill district<br />
+          <input value={f.bill} disabled={busy} onChange={e => set('bill', e.target.value)} placeholder={f.rate ? `same (${adhocMoney(num(f.rate) || 0)})` : 'same'} inputMode="decimal" style={{ ...inp, width: 100 }} /></label>
+        {adding && (
+          <label style={{ ...lbl, display: 'flex', alignItems: 'center', gap: 5, paddingBottom: 6, cursor: 'pointer' }} title="Skip the evaluator's acceptance and count it in Payroll now">
+            <input type="checkbox" checked={f.done} onChange={e => set('done', e.target.checked)} /> Already done
+          </label>
+        )}
+      </div>
+      {err && <div className="alert alert-danger" style={{ marginTop: 8, marginBottom: 0 }}>{err}</div>}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+        {adding && <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => {
+          const x = fields(); if (!x) return
+          run(() => supabase.from('adhoc_services').insert({ ...x, assignment_id: assignment.id, case_id: assignment.case_id, contractor_id: assignment.contractor_id, status: f.done ? 'completed' : 'awaiting_evaluator' }),
+            f.done ? `${adhocLabel(x)} added as done — it's in Payroll and on the case invoice.` : `${adhocLabel(x)} added — ${contractorName || 'the evaluator'} has been asked to accept it in their portal.`)
+        }}>{busy ? 'Saving…' : (f.done ? 'Add as done' : 'Add & notify evaluator')}</button>}
+        {!adding && svc.status === 'awaiting_office' && <>
+          <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => act({ status: svc.done_requested ? 'completed' : 'accepted' }, `${label} approved${svc.done_requested ? ' — it\u2019s in Payroll and on the case invoice' : ''}. The evaluator has been notified.`)}>✓ Approve{fieldsChanged ? ' with changes' : ''}</button>
+          <button className="btn btn-danger-outline btn-sm" disabled={busy} onClick={() => {
+            const reason = window.prompt(`Why isn't ${label} approved? (shown to the evaluator — optional)`, '')
+            if (reason === null) return
+            update({ status: 'rejected', decline_reason: reason.trim() || null }, `${label} not approved. The evaluator has been notified.`)
+          }}>✕ Don't approve</button>
+        </>}
+        {!adding && ['awaiting_evaluator', 'accepted'].includes(svc.status) && <>
+          <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => act({ status: 'completed' }, `${label} marked done — it's in Payroll and on the case invoice.`)}>✓ Mark done</button>
+          <button className="btn btn-danger-outline btn-sm" disabled={busy} onClick={() => { if (window.confirm(`Cancel ${label}? The evaluator is notified.`)) update({ status: 'cancelled' }, `${label} cancelled. The evaluator has been notified.`) }}>Cancel service</button>
+        </>}
+        {!adding && svc.status === 'completed' && !paid && (
+          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => update({ status: 'accepted' }, `${label} is no longer marked done — removed from Payroll${svc.invoice_id ? ' and the draft invoice' : ''}.`)}>↺ Undo done</button>
+        )}
+        {!adding && ADHOC_CLOSED.includes(svc.status) && <>
+          <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => act({ status: 'awaiting_evaluator', decline_reason: null }, `${label} sent to the evaluator again.`)}>↻ Ask evaluator again</button>
+          <button className="btn btn-danger-outline btn-sm" disabled={busy} onClick={() => { if (window.confirm(`Delete ${label} permanently?`)) run(() => supabase.from('adhoc_services').delete().eq('id', svc.id), `${label} deleted.`) }}>🗑 Delete</button>
+        </>}
+        {!adding && fieldsChanged && !['awaiting_office'].includes(svc.status) && (
+          <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => { const x = fields(); if (x) update(x, `${label} updated.`) }}>Save changes</button>
+        )}
+        {!adding && svc.needs_billing && (
+          <button className="btn btn-secondary btn-sm" disabled={busy} title="You've billed the district for this separately" onClick={() => update({ needs_billing: false }, `${label} marked as billed separately.`)}>✓ Billed separately</button>
+        )}
+        {!adding && svc.office_attention && svc.status !== 'awaiting_office' && (
+          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => update({ office_attention: false }, `${label} marked as seen.`)}>👁 Got it</button>
+        )}
+        <button className="btn btn-ghost btn-sm" disabled={busy} onClick={onClose}>Close</button>
+      </div>
+      {paid && <div style={{ fontSize: 11, color: '#777', marginTop: 6 }}>Paid in Payroll — the type and rate are locked. Mark it unpaid in Payroll to change them.</div>}
+    </div>
+  )
+}
+
+// Office list of every ad-hoc service, with what needs attention first.
+function AdhocServicesAdmin({ services, assignments, contractors, cases, invoices, onChanged, onOpenCase }) {
+  const [tab, setTab] = useState('attention')
+  const [openId, setOpenId] = useState(null)
+  const [msg, setMsg] = useState(null)
+  const [q, setQ] = useState('')
+  const kById = useMemo(() => new Map(contractors.map(k => [k.identifier, k])), [contractors])
+  const cById = useMemo(() => new Map(cases.map(c => [c.id, c])), [cases])
+  const invById = useMemo(() => new Map(invoices.map(i => [i.id, i])), [invoices])
+  const needs = s => s.office_attention || s.status === 'awaiting_office' || s.needs_billing
+  const tabs = [
+    ['attention', 'Needs attention', services.filter(needs)],
+    ['open', 'Open', services.filter(s => ['awaiting_evaluator', 'awaiting_office', 'accepted'].includes(s.status))],
+    ['done', 'Done', services.filter(s => s.status === 'completed')],
+    ['all', 'All', services],
+  ]
+  const list = (tabs.find(t => t[0] === tab)?.[2] || [])
+    .filter(s => {
+      if (!q.trim()) return true
+      const c = cById.get(s.case_id) || {}
+      return `${c.case_number || ''} ${c.Student_name || ''} ${c.School_district || ''} ${kById.get(s.contractor_id)?.name || ''} ${adhocLabel(s)}`.toLowerCase().includes(q.trim().toLowerCase())
+    })
+    .sort((x, y) => (needs(y) - needs(x)) || String(y.created_at).localeCompare(String(x.created_at)))
+  const seenable = services.filter(s => s.office_attention && s.status !== 'awaiting_office')
+  async function markAllSeen() {
+    const { error } = await supabase.from('adhoc_services').update({ office_attention: false }).in('id', seenable.map(s => s.id))
+    setMsg(error ? { kind: 'danger', text: error.message } : { kind: 'success', text: `Marked ${seenable.length} update${seenable.length === 1 ? '' : 's'} as seen.` })
+    onChanged()
+  }
+  const doneTotal = services.filter(s => s.status === 'completed')
+  return (
+    <div className="card">
+      <div className="sec-head">
+        <h3>🧩 Ad-hoc services</h3>
+        <div className="filter-bar" style={{ margin: 0, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          {tabs.map(([id, label, rows]) => (
+            <button key={id} className={`btn btn-sm ${tab === id ? 'btn-primary' : 'btn-ghost'}`} onClick={() => { setTab(id); setOpenId(null) }}>{label} ({rows.length})</button>
+          ))}
+          <input type="text" placeholder="🔍 Case, student, evaluator…" value={q} onChange={e => setQ(e.target.value)} />
+          {seenable.length > 0 && <button className="btn btn-ghost btn-sm" onClick={markAllSeen}>👁 Mark updates seen ({seenable.length})</button>}
+        </div>
+      </div>
+      <div style={{ fontSize: 12, color: '#777', marginBottom: 10 }}>
+        Add a service from a case's Assignments table (🧩 column). Evaluators can also add their own from their portal — those need your approval here.
+        Done services are in Payroll and on the case's invoice. {doneTotal.length > 0 && <>Done so far: {doneTotal.length} · evaluators {adhocMoney(doneTotal.reduce((n, s) => n + Number(s.rate || 0), 0))} · billed {adhocMoney(doneTotal.reduce((n, s) => n + adhocBill(s), 0))}.</>}
+      </div>
+      {msg && <div className={`alert alert-${msg.kind}`}>{msg.text}</div>}
+      <div className="tbl-wrap">
+        <table>
+          <thead><tr><th>Case</th><th>Student</th><th>District</th><th>Evaluator</th><th>Service</th><th style={{ textAlign: 'right' }}>Evaluator paid</th><th style={{ textAlign: 'right' }}>Billed</th><th>Status</th><th>Added</th><th>Invoice / Payroll</th><th></th></tr></thead>
+          <tbody>
+            {list.length === 0 && <tr><td colSpan={11} style={{ color: '#888' }}>{tab === 'attention' ? 'Nothing needs your attention.' : 'No ad-hoc services here yet.'}</td></tr>}
+            {list.map(s => {
+              const c = cById.get(s.case_id) || {}
+              const k = kById.get(s.contractor_id) || {}
+              const inv = s.invoice_id ? invById.get(s.invoice_id) : null
+              return (
+                <Fragment key={s.id}>
+                  <tr style={{ background: needs(s) ? '#fff7ed' : undefined }}>
+                    <td style={{ whiteSpace: 'nowrap' }}><span className="tbl-link" onClick={() => onOpenCase(s.case_id)}>{c.case_number || '—'}</span></td>
+                    <td>{c.Student_name || '—'}</td>
+                    <td>{c.School_district || '—'}</td>
+                    <td>{k.name || '—'}</td>
+                    <td>{adhocLabel(s)}</td>
+                    <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{adhocMoney(s.rate)}</td>
+                    <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: s.bill_amount == null ? '#888' : undefined }}>{adhocMoney(adhocBill(s))}</td>
+                    <td><AdhocStatus s={s} />{s.office_attention && <div style={{ fontSize: 11, color: 'var(--red)', marginTop: 2 }}>● new from evaluator</div>}</td>
+                    <td style={{ whiteSpace: 'nowrap', fontSize: 12 }}>{fmtDate(s.created_at)}<div style={{ color: '#888' }}>{s.added_by === 'contractor' ? 'by evaluator' : 'by office'}</div></td>
+                    <td style={{ fontSize: 12 }}>
+                      {s.status === 'completed' ? <>
+                        <div>{inv ? `Invoice ${inv.invoice_number || ''} (${inv.status})` : s.needs_billing ? <span style={{ color: 'var(--red)', fontWeight: 600 }}>⚠ Bill separately</span> : 'Invoice not created yet'}</div>
+                        <div style={{ color: '#666' }}>{s.paid_date ? `Paid ${fmtDate(s.paid_date)}` : 'Unpaid'}</div>
+                      </> : <span style={{ color: '#aaa' }}>—</span>}
+                    </td>
+                    <td><button className="btn btn-ghost btn-sm" onClick={() => { setOpenId(openId === s.id ? null : s.id); setMsg(null) }}>{openId === s.id ? 'Close' : 'Manage'}</button></td>
+                  </tr>
+                  {openId === s.id && (
+                    <tr><td colSpan={11} style={{ background: 'var(--accent-light)' }}>
+                      <AdhocEditor svc={s} contractorName={k.name} invoiceNumber={inv?.invoice_number}
+                        onSaved={t => { setMsg({ kind: 'success', text: t }); setOpenId(null); onChanged() }} onClose={() => setOpenId(null)} />
+                    </td></tr>
+                  )}
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRules = [], qaByAssignment, earnings = [], services = [], invoices = [], onBack, onChanged }) {
   // Local mirror of the case so edits show immediately (the parent's selectedCase
   // isn't refreshed by load()). Resyncs whenever a different case is opened.
   const [c, setC] = useState(caseRow)
@@ -1769,6 +2028,8 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
     // Last 4 digits: per-district sequence (1000, 1001, ...) assigned in invoice-creation order.
     const { data: seq, error } = await supabase.rpc('allocate_invoice_seq', { p_case_id: c.id })
     if (error) { setMsg({ kind: 'danger', text: `Could not assign an invoice number: ${error.message}` }); return }
+    const adhocItems = caseServices.filter(s => s.status === 'completed')
+      .map(s => ({ label: adhocLabel(s), amount: adhocBill(s), dateOfService: s.completed_at }))
     generateInvoiceDoc({
       caseNumber: c.case_number || String(c.id),
       studentName: c.Student_name || '',
@@ -1776,7 +2037,7 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
       language: c.Language || null,
       rate: await getRate(c.Language),
       invoiceNumber: `${c.case_number || c.id}-${seq}`,
-      lineItems: items.map(l => ({ evalType: l.evalType, dateOfService: l.dateOfService })),
+      lineItems: [...items.map(l => ({ evalType: l.evalType, dateOfService: l.dateOfService })), ...adhocItems],
     })
   }
 
@@ -1825,6 +2086,11 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
   // Correct an evaluator's evaluation type (e.g. an assignment recorded as Educational that
   // was actually Speech). Changes only the label on the assignment — nothing is re-sent.
   const [editEvalId, setEditEvalId] = useState(null)
+  const [adhocOpen, setAdhocOpen] = useState(null)   // { asgId, svcId } — ad-hoc editor row open under an assignment
+  const caseServices = services.filter(s => s.case_id === c.id)
+  const onAssignment = (s, a) => s.assignment_id === a.id && s.contractor_id === a.contractor_id
+  const orphanServices = caseServices.filter(s => !assignments.some(a => onAssignment(s, a)))
+  const caseInvoiceNo = id => invoices.find(i => i.id === id)?.invoice_number || ''
   async function saveEvalType(a, val) {
     setEditEvalId(null)
     if (!val || val === a.eval_type) return
@@ -2215,9 +2481,9 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
             <div className="card-title">Assignments on this Case</div>
             <div className="tbl-wrap">
               <table>
-                <thead><tr><th>Contractor</th><th>Eval Type</th><th>Accepted?</th><th>Due</th><th>Testing</th><th>Status</th><th>Report</th><th>Approve</th><th></th></tr></thead>
+                <thead><tr><th>Contractor</th><th>Eval Type</th><th title="Translation, interpreting or other work on top of the evaluation">🧩 Ad-hoc Services</th><th>Accepted?</th><th>Due</th><th>Testing</th><th>Status</th><th>Report</th><th>Approve</th><th></th></tr></thead>
                 <tbody>
-                  {assignments.length === 0 && <tr><td colSpan={9} style={{ color: '#888' }}>No contractors assigned yet.</td></tr>}
+                  {assignments.length === 0 && <tr><td colSpan={10} style={{ color: '#888' }}>No contractors assigned yet.</td></tr>}
                   {assignments.map(a => (
                     <Fragment key={a.id}>
                       <tr>
@@ -2234,6 +2500,16 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
                         ) : (
                           <span className="tbl-link" title="Click to change this evaluator's evaluation type" onClick={() => setEditEvalId(a.id)}>{a.eval_type || '—'}</span>
                         )}</td>
+                        <td style={{ minWidth: 120 }}>
+                          {caseServices.filter(s => onAssignment(s, a)).map(s => (
+                            <AdhocChip key={s.id} s={s} active={adhocOpen?.svcId === s.id}
+                              onClick={() => { setAdhocOpen(adhocOpen?.svcId === s.id ? null : { asgId: a.id, svcId: s.id }); setMsg(null) }} />
+                          ))}
+                          {a.contractor_id != null && (
+                            <span className="tbl-link" style={{ fontSize: 12, whiteSpace: 'nowrap' }} title="Add translation, interpreting or another service for this evaluator"
+                              onClick={() => { setAdhocOpen(adhocOpen?.asgId === a.id && !adhocOpen?.svcId ? null : { asgId: a.id, svcId: null }); setMsg(null) }}>+ Add</span>
+                          )}
+                        </td>
                         <td><AcceptBadge a={a} /></td>
                         <td style={dueColor(a.report_due_date)}>{fmtDate(a.report_due_date)}</td>
                         <td>{editTestingId === a.id ? (
@@ -2281,9 +2557,19 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
                           <button className="btn btn-danger-outline btn-sm" title="Remove this assignment" disabled={busy} onClick={() => { setConfirmRemoveId(a.id); setEditAsgId(null); setMsg(null) }}>🗑</button>
                         </td>
                       </tr>
+                      {adhocOpen?.asgId === a.id && (
+                        <tr>
+                          <td colSpan={10} style={{ background: 'var(--accent-light)' }}>
+                            <AdhocEditor key={adhocOpen.svcId || `new-${a.id}`} assignment={a} contractorName={a.Contractors?.name}
+                              svc={adhocOpen.svcId ? caseServices.find(s => s.id === adhocOpen.svcId) : null}
+                              invoiceNumber={adhocOpen.svcId ? caseInvoiceNo(caseServices.find(s => s.id === adhocOpen.svcId)?.invoice_id) : ''}
+                              onSaved={t => { setMsg({ kind: 'success', text: t }); setAdhocOpen(null); onChanged() }} onClose={() => setAdhocOpen(null)} />
+                          </td>
+                        </tr>
+                      )}
                       {recvId === a.id && (
                         <tr>
-                          <td colSpan={9} style={{ background: '#fffbeb' }}>
+                          <td colSpan={10} style={{ background: '#fffbeb' }}>
                             <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>📥 Record a report received outside the portal — {a.Contractors?.name} · {a.eval_type || 'evaluation'}</div>
                             <div style={{ display: 'flex', alignItems: 'flex-end', gap: 12, flexWrap: 'wrap' }}>
                               <label style={{ fontSize: 12, color: '#555' }}>Date received *<br />
@@ -2324,7 +2610,7 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
                       )}
                       {editAsgId === a.id && (
                         <tr>
-                          <td colSpan={9} style={{ background: 'var(--accent-light)' }}>
+                          <td colSpan={10} style={{ background: 'var(--accent-light)' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                               <strong style={{ fontSize: 13 }}>Reassign {a.eval_type || 'evaluation'} to:</strong>
                               <select value={reassignTo} onChange={e => setReassignTo(e.target.value)} style={{ padding: '6px 10px', minWidth: 240 }}>
@@ -2344,7 +2630,7 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
                       )}
                       {confirmRemoveId === a.id && (
                         <tr>
-                          <td colSpan={9} style={{ background: 'var(--red-bg)' }}>
+                          <td colSpan={10} style={{ background: 'var(--red-bg)' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                               <span style={{ fontSize: 13, color: 'var(--red)' }}>Remove <strong>{a.eval_type || 'this evaluation'}</strong>{a.Contractors?.name ? ` — ${a.Contractors.name}` : ''} from this case? This deletes just this assignment (and its review/earning), not the case{a.submitted_at || (a.status || '').toLowerCase() === 'submitted' ? '' : ', and emails the evaluator that it’s cancelled'}.</span>
                               <button className="btn btn-danger btn-sm" disabled={busy} onClick={() => removeAssignment(a)}>Yes, remove</button>
@@ -2355,6 +2641,21 @@ function CaseDetail({ caseRow, assignments, allAssignments, contractors, evalRul
                       )}
                     </Fragment>
                   ))}
+                  {orphanServices.length > 0 && (
+                    <tr>
+                      <td colSpan={10} style={{ fontSize: 12 }}>
+                        <span style={{ color: "#666", marginRight: 6 }}>Ad-hoc services from evaluators no longer on this case (or reassigned):</span>
+                        {orphanServices.map(s => <AdhocChip key={s.id} s={s} active={adhocOpen?.svcId === s.id} onClick={() => setAdhocOpen(adhocOpen?.svcId === s.id ? null : { asgId: 'orphan', svcId: s.id })} />)}
+                        {adhocOpen?.asgId === 'orphan' && (() => {
+                          const s = orphanServices.find(x => x.id === adhocOpen.svcId)
+                          return s ? <div style={{ marginTop: 8, padding: 10, background: 'var(--accent-light)', borderRadius: 6 }}>
+                            <AdhocEditor key={s.id} svc={s} contractorName={contractors.find(k => k.identifier === s.contractor_id)?.name} invoiceNumber={caseInvoiceNo(s.invoice_id)}
+                              onSaved={t => { setMsg({ kind: 'success', text: t }); setAdhocOpen(null); onChanged() }} onClose={() => setAdhocOpen(null)} />
+                          </div> : null
+                        })()}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -2536,7 +2837,7 @@ function EvaluatorRules({ contractors, rules, onChanged }) {
 }
 
 // ── One contractor's history: every case they've had, what they earned and what's been paid ──
-function ContractorHistory({ contractor: k, assignments, earnings = [], onBack, onOpenCase }) {
+function ContractorHistory({ contractor: k, assignments, earnings = [], services = [], onBack, onOpenCase }) {
   const [year, setYear] = useState('')
   const earningByAsg = useMemo(() => new Map(earnings.map(e => [e.assignment_id, e])), [earnings])
   const rows = useMemo(() => assignments
@@ -2557,17 +2858,29 @@ function ContractorHistory({ contractor: k, assignments, earnings = [], onBack, 
         year: when ? when.slice(0, 4) : '',
       }
     })
+    .concat(services.filter(s => s.contractor_id === k.identifier).map(s => {
+      const a = assignments.find(x => x.case_id === s.case_id)
+      const done = s.status === 'completed' ? receivedISO(s.completed_at) : ''
+      const when = done || String(s.created_at || '').slice(0, 10)
+      return {
+        id: `s${s.id}`, case_id: s.case_id, case_number: a?.Cases?.case_number || '', student: a?.Cases?.Student_name || '',
+        district: a?.Cases?.School_district || '', language: a?.Cases?.Language || '', evalType: `${adhocLabel(s)} (ad-hoc)`,
+        status: (ADHOC_STATUS[s.status] || [s.status])[0], due: '', submitted: done, amount: ['completed', 'accepted', 'awaiting_evaluator', 'awaiting_office'].includes(s.status) ? Number(s.rate || 0) : null,
+        estimated: s.status !== 'completed' && !ADHOC_CLOSED.includes(s.status), paid: s.paid_date ? String(s.paid_date).slice(0, 10) : '', note: '',
+        year: when ? when.slice(0, 4) : '',
+      }
+    }))
     .sort((x, y) => (y.case_number || '').localeCompare(x.case_number || '') || x.evalType.localeCompare(y.evalType)),
-  [assignments, earningByAsg, k])
+  [assignments, earningByAsg, k, services])
   const years = [...new Set(rows.map(r => r.year).filter(Boolean))].sort().reverse()
   const shown = year ? rows.filter(r => r.year === year) : rows
-  const done = shown.filter(r => r.submitted)
+  const done = shown.filter(r => r.submitted)   // submitted reports and done ad-hoc services
   const earned = done.reduce((n, r) => n + (r.amount || 0), 0)
   const paid = done.filter(r => r.paid).reduce((n, r) => n + (r.amount || 0), 0)
-  const open = shown.filter(r => !r.submitted && r.status !== 'Declined').length
+  const open = shown.filter(r => !r.submitted && !['Declined', 'Not approved', 'Cancelled'].includes(r.status)).length
   const caseCount = new Set(shown.map(r => r.case_id)).size
   const money = v => `$${Number(v || 0).toLocaleString()}`
-  const statusCls = st => st === 'Submitted' ? 's-submitted' : st === 'Declined' ? 's-overdue' : st === 'Accepted' ? 's-scheduled' : 's-assigned'
+  const statusCls = st => (st === 'Submitted' || st === 'Done') ? 's-submitted' : ['Declined', 'Not approved', 'Cancelled'].includes(st) ? 's-overdue' : st === 'Accepted' ? 's-scheduled' : 's-assigned'
   return (
     <div className="card">
       <div className="sec-head">
@@ -2625,7 +2938,7 @@ function ContractorHistory({ contractor: k, assignments, earnings = [], onBack, 
   )
 }
 
-function ContractorList({ contractors, assignments, earnings = [], onOpenCase, onChanged, languageFilter = null, onClearLanguageFilter }) {
+function ContractorList({ contractors, assignments, earnings = [], services = [], onOpenCase, onChanged, languageFilter = null, onClearLanguageFilter }) {
   const [q, setQ] = useState('')
   const [msg, setMsg] = useState(null)
   const [inviting, setInviting] = useState(null)
@@ -2761,7 +3074,7 @@ function ContractorList({ contractors, assignments, earnings = [], onOpenCase, o
 
   if (viewing) {
     const k = contractors.find(x => x.identifier === viewing)
-    if (k) return <ContractorHistory contractor={k} assignments={assignments} earnings={earnings} onBack={() => setViewing(null)} onOpenCase={onOpenCase} />
+    if (k) return <ContractorHistory contractor={k} assignments={assignments} earnings={earnings} services={services} onBack={() => setViewing(null)} onOpenCase={onOpenCase} />
   }
 
   // ── Edit / create form ──
@@ -2894,7 +3207,7 @@ function ContractorList({ contractors, assignments, earnings = [], onOpenCase, o
   )
 }
 
-function InvoiceList({ invoices, cases, assignments = [], earnings = [], onChanged }) {
+function InvoiceList({ invoices, cases, assignments = [], earnings = [], services = [], onChanged }) {
   const [f, setF] = useState({ case_id: '', invoice_number: '', student_name: '', district_name: '', amount: '', issued_date: '', due_date: '', status: 'Draft' })
   const [msg, setMsg] = useState(null)
   const [editId, setEditId] = useState(null)
@@ -2925,8 +3238,29 @@ function InvoiceList({ invoices, cases, assignments = [], earnings = [], onChang
       cur.lines.push({ name: a.Contractors?.name || 'Evaluator', evalType: a.eval_type || '', amount, estimated: !e })
       m.set(a.case_id, cur)
     }
+    // Done ad-hoc services (translation, interpreting…) cost what the evaluator is paid for them.
+    const nameOf = new Map(assignments.filter(a => a.Contractors).map(a => [a.contractor_id, a.Contractors.name]))
+    for (const s of services) {
+      if (s.status !== 'completed') continue
+      const amount = Number(s.rate || 0)
+      const cur = m.get(s.case_id) || { total: 0, lines: [] }
+      cur.total += amount
+      cur.lines.push({ name: nameOf.get(s.contractor_id) || 'Evaluator', evalType: `${adhocLabel(s)}, ad-hoc`, amount, estimated: false })
+      m.set(s.case_id, cur)
+    }
     return m
-  }, [assignments, earnings])
+  }, [assignments, earnings, services])
+  // Done ad-hoc services whose case invoice had already gone out — the office bills them separately.
+  const billSeparately = useMemo(() => {
+    const m = new Map()
+    for (const s of services) if (s.status === 'completed' && s.needs_billing) m.set(s.case_id, [...(m.get(s.case_id) || []), s])
+    return m
+  }, [services])
+  const adhocOnInvoice = useMemo(() => {
+    const m = new Map()
+    for (const s of services) if (s.invoice_id != null && s.status === 'completed') m.set(s.invoice_id, [...(m.get(s.invoice_id) || []), s])
+    return m
+  }, [services])
   // A case with more than one invoice (a re-issue) splits its evaluator cost by invoice amount.
   const invoicedByCase = useMemo(() => {
     const m = new Map()
@@ -3287,9 +3621,19 @@ function InvoiceList({ invoices, cases, assignments = [], earnings = [], onChang
                             onSave={v => saveNumber(inv, v)} onCancel={() => setNumEdit(null)} />
                         : inv._number}
                     </td>
-                    <td>{inv._student}</td>
+                    <td>{inv._student}
+                      {billSeparately.has(inv.case_id) && (
+                        <div style={{ fontSize: 11, color: 'var(--red)', fontWeight: 600 }} title={billSeparately.get(inv.case_id).map(s => `${adhocLabel(s)}: ${adhocMoney(adhocBill(s))}`).join('\n')}>
+                          ⚠ Ad-hoc service to bill separately ({adhocMoney(billSeparately.get(inv.case_id).reduce((n, s) => n + adhocBill(s), 0))})
+                        </div>
+                      )}
+                    </td>
                     <td>{inv.district_name || '—'}</td>
-                    <td style={{ fontVariantNumeric: 'tabular-nums' }}>${Number(inv.amount || 0).toLocaleString()}</td>
+                    <td style={{ fontVariantNumeric: 'tabular-nums' }}
+                      title={adhocOnInvoice.has(inv.id) ? `Includes ad-hoc services:\n${adhocOnInvoice.get(inv.id).map(s => `${adhocLabel(s)}: ${adhocMoney(s.invoiced_amount)}`).join('\n')}` : undefined}>
+                      ${Number(inv.amount || 0).toLocaleString()}
+                      {adhocOnInvoice.has(inv.id) && <div style={{ fontSize: 11, color: '#666' }}>incl. ad-hoc {adhocMoney(adhocOnInvoice.get(inv.id).reduce((n, s) => n + Number(s.invoiced_amount || 0), 0))}</div>}
+                    </td>
                     <td style={{ fontVariantNumeric: 'tabular-nums', color: '#666' }}
                       title={inv._costLines.length
                         ? inv._costLines.map(l => `${l.name}${l.evalType ? ` (${l.evalType})` : ''}: $${l.amount.toLocaleString()}${l.estimated ? ' — current rate, not yet recorded' : ''}`).join('\n')
@@ -3377,12 +3721,16 @@ function InvoiceList({ invoices, cases, assignments = [], earnings = [], onChang
   )
 }
 
-function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpenCase }) {
+function Payroll({ assignments, earnings, services = [], batches, contractors, onChanged, onOpenCase }) {
   const openCase = id => { if (onOpenCase && id != null) onOpenCase(id) }
   const [msg, setMsg] = useState(null)
   const [busy, setBusy] = useState(false)
   const contractorById = useMemo(() => new Map(contractors.map(k => [k.identifier, k])), [contractors])
   const assignmentById = useMemo(() => new Map(assignments.map(a => [a.id, a])), [assignments])
+  // Done ad-hoc services are payroll lines too; their line id is "s<service id>".
+  const serviceById = useMemo(() => new Map(services.map(s => [s.id, s])), [services])
+  const isSvcId = id => typeof id === 'string' && id[0] === 's'
+  const splitIds = ids => ({ asg: ids.filter(id => !isSvcId(id)), svc: ids.filter(isSvcId).map(id => Number(id.slice(1))) })
   // ── All Earnings: permanent running ledger, one row per case/invoice ──
   const [rateMap, setRateMap] = useState({})
   useEffect(() => { loadRates().then(setRateMap) }, [])
@@ -3421,6 +3769,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
     if (key in dateOverride) return dateOverride[key]
     const [t, id] = key.split(':')
     if (t === 'd') { const g = caseGroups.find(x => String(x.case_id) === id); const d = g?.caseRow?.district_payment_date; return d ? String(d).slice(0, 10) : '' }
+    if (id[0] === 's') { const sv = serviceById.get(Number(id.slice(1))); const d = sv?.paid_date; return d ? String(d).slice(0, 10) : '' }
     const a = assignmentById.get(Number(id)); const d = a?.paid_date; return d ? String(d).slice(0, 10) : ''
   }
 
@@ -3429,7 +3778,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
     setDateOverride(prev => { const n = { ...prev }; keys.forEach(k => { n[k] = val || '' }); return n })
     setBusy(true); setMsg(null)
     const caseIds = keys.filter(k => k[0] === 'd').map(k => Number(k.slice(2)))
-    const asgIds = keys.filter(k => k[0] === 'e').map(k => Number(k.slice(2)))
+    const asgIds = keys.filter(k => k[0] === 'e' && k[2] !== 's').map(k => Number(k.slice(2)))
     let err = null
     if (caseIds.length) { const { error } = await supabase.from('Cases').update({ district_payment_date: val || null }).in('id', caseIds); if (error) err = error }
     if (asgIds.length) { const { error } = await supabase.from('Assignments').update(val ? { paid_date: val } : { paid_date: null, paid_notified_at: null }).in('id', asgIds); if (error) err = error }
@@ -3496,6 +3845,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
   // ── Monthly payroll: one line per evaluator per case. A report belongs to the payroll month
   // whose window (26th of the prior month → 25th) contains the day it was received. ──
   const earningByAsg = useMemo(() => new Map(earnings.map(e => [e.assignment_id, e])), [earnings])
+  const caseInfoById = useMemo(() => { const m = new Map(); for (const a of assignments) if (a.Cases && !m.has(a.case_id)) m.set(a.case_id, a.Cases); return m }, [assignments])
   const paidOf = id => cellVal(`e:${id}`)
   // Which payroll month a line belongs to: once it has a paid date, the month that date falls
   // in (same 26th→25th window); until then, the month the report was received.
@@ -3516,8 +3866,21 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
         // Approved reports carry a recorded earning; otherwise use the evaluator's current rate.
         amount: e ? Number(e.amount || 0) : parseRate(k.current_rate),
         note: e?.note || '',   // explanation of a one-time adjustment to this line, if any
+        district: a.Cases?.School_district || '',
       }
-    }), [assignments, contractorById, earningByAsg])
+    }).concat(services.filter(s => s.status === 'completed' && s.contractor_id != null).map(s => {
+      const k = contractorById.get(s.contractor_id) || {}
+      const c = caseInfoById.get(s.case_id) || {}
+      const uploaded = receivedISO(s.completed_at)
+      const received = s.payroll_date ? String(s.payroll_date).slice(0, 10) : uploaded
+      return {
+        id: `s${s.id}`, svcId: s.id, adhoc: true, case_id: s.case_id, month: payrollMonthOf(received), received, uploaded, adjusted: !!s.payroll_date, contractor_id: s.contractor_id,
+        evaluator: k.name || '—', field: `${s.service_type} (ad-hoc)`, detail: s.description || '',
+        case_number: c.case_number || '', student: c.Student_name || '', district: c.School_district || '',
+        method: k.preferred_payment_method || '', notified: s.paid_notified_at || null,
+        amount: Number(s.rate || 0), note: '',
+      }
+    })), [assignments, contractorById, earningByAsg, services, caseInfoById])
   const lineSort = (x, y) => x.field.localeCompare(y.field) || x.evaluator.localeCompare(y.evaluator) || x.student.localeCompare(y.student)
   const monthLabel = ym => { const [y, m] = String(ym || '').split('-').map(Number); return (y && m) ? new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) : (ym || '—') }
 
@@ -3706,12 +4069,18 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
     if (!ids.length) return
     if (date == null) { setMsg({ kind: 'warn', text: 'Pick a paid date first.' }); return }
     setBusy(true); setMsg(null)
-    for (let i = 0; i < ids.length; i += 200) {
-      const chunk = ids.slice(i, i + 200)
+    const split = splitIds(ids)
+    for (let i = 0; i < split.asg.length; i += 200) {
+      const chunk = split.asg.slice(i, i + 200)
       const { error } = await supabase.from('Assignments').update(date ? { paid_date: date } : { paid_date: null, paid_notified_at: null }).in('id', chunk)
       if (error) { setMsg({ kind: 'danger', text: error.message }); onChanged(); setBusy(false); return }
       // Keep the contractor's "My Earnings" status in step.
       await supabase.from('contractor_earnings').update({ status: date ? 'paid' : 'pending' }).in('assignment_id', chunk)
+    }
+    // Ad-hoc services (their earning row follows automatically in the database).
+    for (let i = 0; i < split.svc.length; i += 200) {
+      const { error } = await supabase.from('adhoc_services').update(date ? { paid_date: date } : { paid_date: null, paid_notified_at: null }).in('id', split.svc.slice(i, i + 200))
+      if (error) { setMsg({ kind: 'danger', text: error.message }); onChanged(); setBusy(false); return }
     }
     setDateOverride(prev => { const n = { ...prev }; ids.forEach(id => { n[`e:${id}`] = date || '' }); return n })
     if (!date) setJustNotified(prev => { const n = new Set(prev); ids.forEach(id => n.delete(id)); return n })
@@ -3779,7 +4148,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
           + (notes.length ? ` Note — ${notes.join(' ')}` : ''),
         details: {
           month, total,
-          lines: g.lines.map(l => ({ case_number: l.case_number, student: l.student, field: l.field, amount: l.amount, date_paid: l.paid, ...(l.note ? { note: l.note } : {}) })),
+          lines: g.lines.map(l => ({ case_number: l.case_number, student: l.student, field: l.adhoc && l.detail ? `${l.field.replace(' (ad-hoc)', '')} — ${l.detail} (ad-hoc)` : l.field, amount: l.amount, date_paid: l.paid, ...(l.note ? { note: l.note } : {}) })),
         },
       }
     })
@@ -3788,8 +4157,12 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
     // Stamp the lines so the same payment is never announced twice.
     const ids = notifyGroups.flatMap(g => g.lines.map(l => l.id))
     const stamp = new Date().toISOString()
-    for (let i = 0; i < ids.length; i += 200) {
-      await supabase.from('Assignments').update({ paid_notified_at: stamp }).in('id', ids.slice(i, i + 200))
+    const nsplit = splitIds(ids)
+    for (let i = 0; i < nsplit.asg.length; i += 200) {
+      await supabase.from('Assignments').update({ paid_notified_at: stamp }).in('id', nsplit.asg.slice(i, i + 200))
+    }
+    for (let i = 0; i < nsplit.svc.length; i += 200) {
+      await supabase.from('adhoc_services').update({ paid_notified_at: stamp }).in('id', nsplit.svc.slice(i, i + 200))
     }
     setJustNotified(prev => new Set([...prev, ...ids]))
     // Email each evaluator the same notice (every case and amount), to their email on file.
@@ -3816,7 +4189,9 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
     setEditRecvId(null)
     if ((val || '') === (l.adjusted ? l.received : '')) return
     setBusy(true); setMsg(null)
-    const { error } = await supabase.from('Assignments').update({ payroll_date: val || null }).eq('id', l.id)
+    const { error } = l.adhoc
+      ? await supabase.from('adhoc_services').update({ payroll_date: val || null }).eq('id', l.svcId)
+      : await supabase.from('Assignments').update({ payroll_date: val || null }).eq('id', l.id)
     if (error) setMsg({ kind: 'danger', text: error.message })
     else if (val) setMsg({ kind: 'success', text: `${l.evaluator} — ${l.student || l.case_number}: now counted as received ${fmtDate(val)}, so it sits in ${monthLabel(payrollMonthOf(val))} payroll.` })
     else setMsg({ kind: 'info', text: `${l.evaluator} — ${l.student || l.case_number}: back to the upload date (${fmtDate(l.uploaded)}).` })
@@ -3965,8 +4340,8 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
                         <td style={{ whiteSpace: 'nowrap', fontWeight: newMonth ? 700 : 400, color: newMonth ? undefined : 'transparent' }}>{monthLabel(lm)}</td>
                         <td style={{ whiteSpace: 'nowrap' }}><span className="tbl-link" onClick={() => openCase(l.case_id)}>{l.case_number || '—'}</span></td>
                         <td><span className="tbl-link" onClick={() => openCase(l.case_id)}>{l.student || '—'}</span></td>
-                        <td>{assignmentById.get(l.id)?.Cases?.School_district || '—'}</td>
-                        <td>{l.field}</td>
+                        <td>{l.district || '—'}</td>
+                        <td>{l.field}{l.detail && <div style={{ fontSize: 11, color: "#666" }}>{l.detail}</div>}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(l.received)}</td>
                         <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }} title={l.note || undefined}>${Number(l.amount || 0).toLocaleString()}{l.note && <div style={{ fontSize: 11, color: '#92400e', fontVariantNumeric: 'normal', maxWidth: 220, marginLeft: 'auto', whiteSpace: 'normal' }}>{l.note}</div>}</td>
                         <td style={{ whiteSpace: 'nowrap' }}>{paid ? <span className="badge-s s-completed">Paid {fmtDate(paid)}</span> : <span className="badge-s s-pending">Unpaid</span>}</td>
@@ -4129,7 +4504,7 @@ function Payroll({ assignments, earnings, batches, contractors, onChanged, onOpe
                   <tr style={{ background: picked.has(l.id) ? 'var(--accent-light)' : undefined }}>
                     <td><input type="checkbox" checked={picked.has(l.id)} onChange={() => togglePick(l.id)} /></td>
                     <td style={{ fontWeight: 600 }}>{l.evaluator}</td>
-                    <td>{l.field}</td>
+                    <td>{l.field}{l.detail && <div style={{ fontSize: 11, color: "#666" }}>{l.detail}</div>}</td>
                     <td style={{ whiteSpace: 'nowrap' }}><span className="tbl-link" title="Open this case" onClick={() => openCase(l.case_id)}>{l.case_number || '—'}</span></td>
                     <td><span className="tbl-link" title="Open this case" onClick={() => openCase(l.case_id)}>{l.student || '—'}</span></td>
                     <td>
@@ -4738,6 +5113,8 @@ function QaQueue({ assignments, qaByAssignment, earnings, onChanged }) {
     // Last 4 digits: per-district sequence (1000, 1001, ...) assigned in invoice-creation order.
     const { data: seq, error } = await supabase.rpc('allocate_invoice_seq', { p_case_id: selected.case_id })
     if (error) { setMsg({ kind: 'danger', text: `Could not assign an invoice number: ${error.message}` }); return }
+    const { data: done } = await supabase.from('adhoc_services').select('*').eq('case_id', selected.case_id).eq('status', 'completed')
+    const adhocItems = (done || []).map(s => ({ label: adhocLabel(s), amount: adhocBill(s), dateOfService: s.completed_at }))
     generateInvoiceDoc({
       caseNumber: selected.Cases?.case_number || String(selected.case_id),
       studentName: selected.Cases?.Student_name || '',
@@ -4745,7 +5122,7 @@ function QaQueue({ assignments, qaByAssignment, earnings, onChanged }) {
       language: selected.Cases?.Language || null,
       rate: await getRate(selected.Cases?.Language),
       invoiceNumber: `${selected.Cases?.case_number || selected.case_id}-${seq}`,
-      lineItems: items.map(l => ({ evalType: l.evalType, dateOfService: l.dateOfService })),
+      lineItems: [...items.map(l => ({ evalType: l.evalType, dateOfService: l.dateOfService })), ...adhocItems],
     })
   }
 

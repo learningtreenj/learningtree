@@ -13,10 +13,11 @@ export default function ContractorPortal({ contractor }) {
   const [loading, setLoading] = useState(true)
   const [notifications, setNotifications] = useState([])
   const [requests, setRequests] = useState([])   // interpreting / translation appointment requests
+  const [services, setServices] = useState([])   // ad-hoc services (translation, interpreting, other) on my cases
 
   async function load() {
     setLoading(true)
-    const [a, e, n, r] = await Promise.all([
+    const [a, e, n, r, sv] = await Promise.all([
       supabase.from('Assignments').select('*, Cases(*)')
         .order('report_due_date', { ascending: true, nullsFirst: false }),
       supabase.from('contractor_earnings').select('*, payment_batches(batch_month, status)')
@@ -25,11 +26,13 @@ export default function ContractorPortal({ contractor }) {
         .order('created_at', { ascending: false }),
       supabase.from('interpreter_requests').select('*').eq('contractor_id', contractor.identifier)
         .order('appointment_date', { ascending: true }).order('start_time', { ascending: true }),
+      supabase.from('adhoc_services').select('*').eq('contractor_id', contractor.identifier).order('created_at', { ascending: false }),
     ])
     if (!a.error) setAssignments(a.data || [])
     if (!e.error) setEarnings(e.data || [])
     if (!n.error) setNotifications(n.data || [])
     if (!r.error) setRequests(r.data || [])
+    if (!sv.error) setServices(sv.data || [])
     setLoading(false)
   }
   useEffect(() => { load() }, [])
@@ -38,6 +41,8 @@ export default function ContractorPortal({ contractor }) {
   const dueSoon = open.filter(a => { const n = daysLeft(a.report_due_date); return n !== null && n <= 7 })
 
   const unread = notifications.filter(n => !n.read_at)
+  const servicesToAnswer = services.filter(s => s.status === 'awaiting_evaluator')
+  const openAssignment = id => { const x = assignments.find(y => y.id === id); if (x) { setSelected(x); setScreen('detail') } }
   // Opening the Notifications page marks everything read (the red badge clears).
   async function markNotificationsRead() {
     const ids = unread.map(n => n.id)
@@ -49,7 +54,7 @@ export default function ContractorPortal({ contractor }) {
 
   const nav = [
     { label: 'My Work', items: [
-      { id: 'assignments', icon: '📋', label: 'My Assignments', badge: open.length || null },
+      { id: 'assignments', icon: '📋', label: 'My Assignments', badge: (open.length + servicesToAnswer.length) || null },
       { id: 'notifications', icon: '🔔', label: 'Notifications', badge: unread.length || null },
       ...((requests.length > 0 || /translat|interpret/i.test(contractor.field || ''))
         ? [{ id: 'interpreting', icon: '🗣️', label: 'Interpreting Requests', badge: requests.filter(r => r.status === 'sent').length || null }] : []),
@@ -77,19 +82,26 @@ export default function ContractorPortal({ contractor }) {
           <button className="btn btn-secondary btn-sm" onClick={() => setScreen('notifications')}>View</button>
         </div>
       )}
+      {screen === 'assignments' && servicesToAnswer.length > 0 && (
+        <div className="alert alert-warn" style={{ alignItems: 'center' }}>
+          🧩 <span style={{ flex: 1 }}>The office added <strong>{servicesToAnswer.length} ad-hoc service{servicesToAnswer.length === 1 ? '' : 's'}</strong> for you — please accept or decline {servicesToAnswer.length === 1 ? 'it' : 'them'}.</span>
+          <button className="btn btn-secondary btn-sm" onClick={() => openAssignment(servicesToAnswer[servicesToAnswer.length - 1].assignment_id)}>Open</button>
+        </div>
+      )}
       {screen === 'assignments' && (
-        <AssignmentList assignments={assignments} loading={loading} dueSoonCount={dueSoon.length}
+        <AssignmentList assignments={assignments} services={services} loading={loading} dueSoonCount={dueSoon.length}
           onOpen={a => { setSelected(a); setScreen('detail') }} />
       )}
-      {screen === 'notifications' && <Notifications items={notifications} onSeen={markNotificationsRead} onOpenRequests={() => setScreen('interpreting')} />}
+      {screen === 'notifications' && <Notifications items={notifications} onSeen={markNotificationsRead} onOpenRequests={() => setScreen('interpreting')}
+        onOpenAssignment={id => openAssignment(id)} />}
       {screen === 'interpreting' && <InterpretingRequests requests={requests} onChanged={load} />}
       {screen === 'detail' && selected && (
-        <AssignmentDetail assignment={selected} contractor={contractor}
+        <AssignmentDetail assignment={selected} contractor={contractor} services={services.filter(s => s.assignment_id === selected.id)}
           onBack={() => { setScreen('assignments'); load() }}
           onChanged={load} />
       )}
       {screen === 'profile' && <Profile contractor={contractor} />}
-      {screen === 'payouts' && <Earnings earnings={earnings} assignments={assignments} contractor={contractor} />}
+      {screen === 'payouts' && <Earnings earnings={earnings} assignments={assignments} services={services} contractor={contractor} />}
       {screen === 'help' && <Help />}
     </Shell>
   )
@@ -180,7 +192,7 @@ function InterpretingRequests({ requests, onChanged }) {
   )
 }
 
-function Notifications({ items, onSeen, onOpenRequests }) {
+function Notifications({ items, onSeen, onOpenRequests, onOpenAssignment }) {
   const [newIds] = useState(() => new Set(items.filter(n => !n.read_at).map(n => n.id)))
   useEffect(() => { onSeen() }, [])
   const money = v => `$${Number(v || 0).toLocaleString()}`
@@ -193,13 +205,14 @@ function Notifications({ items, onSeen, onOpenRequests }) {
           <div key={n.id} className="card" style={{ marginBottom: 12, border: newIds.has(n.id) ? '2px solid var(--green)' : undefined }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
               <div className="card-title" style={{ marginBottom: 4 }}>
-                {n.kind === 'payment' ? '💵 ' : n.kind === 'interpreter_request' ? '🗣️ ' : '🔔 '}{n.title}
+                {n.kind === 'payment' ? '💵 ' : n.kind === 'interpreter_request' ? '🗣️ ' : n.kind === 'adhoc' ? '🧩 ' : '🔔 '}{n.title}
                 {newIds.has(n.id) && <span className="badge-s s-completed" style={{ marginLeft: 8 }}>New</span>}
               </div>
               <span style={{ fontSize: 12, color: '#888' }}>{new Date(n.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</span>
             </div>
             {n.body && <div style={{ fontSize: 13, color: '#444', marginBottom: lines.length ? 10 : 0 }}>{n.body}</div>}
             {n.kind === 'interpreter_request' && onOpenRequests && <button className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={onOpenRequests}>Open Interpreting Requests</button>}
+            {n.kind === 'adhoc' && n.details?.assignment_id && onOpenAssignment && <button className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={() => onOpenAssignment(n.details.assignment_id)}>Open assignment</button>}
             {lines.length > 0 && (
               <div className="tbl-wrap">
                 <table>
@@ -222,7 +235,7 @@ function Notifications({ items, onSeen, onOpenRequests }) {
   )
 }
 
-function AssignmentList({ assignments, loading, dueSoonCount, onOpen }) {
+function AssignmentList({ assignments, services = [], loading, dueSoonCount, onOpen }) {
   const [q, setQ] = useState('')
   const [chip, setChip] = useState('all')
 
@@ -287,6 +300,7 @@ function AssignmentList({ assignments, loading, dueSoonCount, onOpen }) {
                     <Badge status={showStatus(a.status)} />
                     {a.acceptance_status === 'pending' && <div><span className="badge-s s-scheduled" style={{ marginTop: 3 }}>⚠ Respond</span></div>}
                     {a.acceptance_status === 'declined' && <div><span className="badge-s s-overdue" style={{ marginTop: 3 }}>Declined</span></div>}
+                    {services.some(s => s.assignment_id === a.id && s.status === 'awaiting_evaluator') && <div><span className="badge-s s-scheduled" style={{ marginTop: 3 }}>🧩 Ad-hoc service</span></div>}
                   </td>
                   <td><button className="btn btn-secondary btn-sm" onClick={() => onOpen(a)}>Open</button></td>
                 </tr>
@@ -299,7 +313,7 @@ function AssignmentList({ assignments, loading, dueSoonCount, onOpen }) {
   )
 }
 
-function AssignmentDetail({ assignment, contractor, onBack }) {
+function AssignmentDetail({ assignment, contractor, services = [], onBack, onChanged }) {
   const a = assignment
   const c = a.Cases || {}
   const [status, setStatus] = useState(a.status || 'Assigned')
@@ -568,9 +582,132 @@ function AssignmentDetail({ assignment, contractor, onBack }) {
                 : 'No report uploaded yet. Uploading marks this assignment as Submitted.'}
             </div>
           </div>
+
+          <AdhocServices assignment={a} services={services} onChanged={onChanged} />
         </div>
       </div>
     </>
+  )
+}
+
+// Ad-hoc services (translation, interpreting, other) on top of this evaluation. The office may
+// add one for you to accept; you can also request one, which the office approves before it's paid.
+const ADHOC_TYPES = ['Translation', 'Interpreting', 'Other']
+const ADHOC_STATUS = {
+  awaiting_evaluator: ['Needs your response', 's-scheduled'],
+  awaiting_office: ['Waiting for office approval', 's-pending'],
+  accepted: ['Accepted', 's-scheduled'],
+  completed: ['Done', 's-completed'],
+  declined: ['You declined', 's-unassigned'],
+  rejected: ['Not approved', 's-unassigned'],
+  cancelled: ['Cancelled', 's-unassigned'],
+}
+function adhocLabel(s) {
+  const d = String(s?.description || '').trim()
+  if (s?.service_type === 'Other') return d || 'Other service'
+  return d ? `${s.service_type} — ${d}` : (s?.service_type || 'Service')
+}
+const adhocMoney = v => `$${Number(v || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+
+function AdhocServices({ assignment, services, onChanged }) {
+  const [adding, setAdding] = useState(false)
+  const [f, setF] = useState({ service_type: 'Translation', description: '', rate: '', done: false })
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState(null)
+  const set = (k, v) => setF(p => ({ ...p, [k]: v }))
+
+  async function respond(s, action) {
+    let reason = null
+    if (action === 'decline') {
+      reason = window.prompt(`Decline ${adhocLabel(s)}? You can tell the office why (optional):`, '')
+      if (reason === null) return
+    }
+    if (action === 'withdraw' && !window.confirm(`Withdraw your request for ${adhocLabel(s)}?`)) return
+    setBusy(true); setMsg(null)
+    const { error } = await supabase.rpc('adhoc_contractor_respond', { p_id: s.id, p_action: action, p_reason: reason })
+    setBusy(false)
+    if (error) { setMsg({ kind: 'danger', text: error.message }); return }
+    const done = { accept: 'accepted — mark it done here once it’s finished', decline: 'declined — the office has been told', done: 'marked done — it will be included in payroll', withdraw: 'withdrawn' }[action]
+    setMsg({ kind: 'success', text: `${adhocLabel(s)} ${done}.` })
+    onChanged && onChanged()
+  }
+  async function add() {
+    const rate = Number(String(f.rate).replace(/[$,\s]/g, ''))
+    if (!String(f.rate).trim() || !Number.isFinite(rate) || rate < 0) { setMsg({ kind: 'warn', text: 'Enter your rate for this service.' }); return }
+    if (f.service_type === 'Other' && !f.description.trim()) { setMsg({ kind: 'warn', text: 'Describe the service.' }); return }
+    setBusy(true); setMsg(null)
+    const { error } = await supabase.rpc('adhoc_contractor_add', { p_assignment_id: assignment.id, p_service_type: f.service_type, p_description: f.description.trim() || null, p_rate: rate, p_already_done: f.done })
+    setBusy(false)
+    if (error) { setMsg({ kind: 'danger', text: error.message }); return }
+    setMsg({ kind: 'success', text: `Sent to the office for approval. You'll get a notice here once they approve it.` })
+    setAdding(false); setF({ service_type: 'Translation', description: '', rate: '', done: false })
+    onChanged && onChanged()
+  }
+  const inp = { padding: '5px 7px', fontSize: 13, border: '1px solid var(--border)', borderRadius: 5 }
+  return (
+    <div className="card">
+      <div className="card-title">🧩 Ad-hoc Services</div>
+      <div style={{ fontSize: 12, color: '#777', marginBottom: 10 }}>Translation, interpreting or other work on this case beyond your evaluation. Paid once it's done (and approved, if you added it).</div>
+      {msg && <div className={`alert alert-${msg.kind}`}>{msg.text}</div>}
+      {services.length === 0 && !adding && <div style={{ fontSize: 13, color: '#888', marginBottom: 10 }}>None on this assignment.</div>}
+      {services.map(s => {
+        const [label, cls] = ADHOC_STATUS[s.status] || [s.status, '']
+        return (
+          <div key={s.id} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '8px 10px', marginBottom: 8, background: s.status === 'awaiting_evaluator' ? '#fffbeb' : '#fff' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <strong style={{ fontSize: 13 }}>{adhocLabel(s)}</strong>
+              <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{adhocMoney(s.rate)}</strong>
+                <span className={`badge-s ${cls}`}>{label}</span>
+              </span>
+            </div>
+            <div style={{ fontSize: 11, color: '#888', marginTop: 2 }}>
+              {s.added_by === 'contractor' ? 'You requested this' : 'Added by the office'} · {fmtDate(s.created_at)}
+              {s.completed_at && ` · done ${fmtDate(s.completed_at)}`}
+              {s.status === 'completed' && (s.paid_date && s.paid_notified_at ? ` · paid ${fmtDate(s.paid_date)}` : ' · payment pending')}
+              {s.decline_reason && ` · ${s.decline_reason}`}
+            </div>
+            {s.status === 'awaiting_evaluator' && (
+              <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
+                <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => respond(s, 'accept')}>✓ Accept</button>
+                <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => respond(s, 'done')} title="Accept it and record that it's already finished">✓ Accept &amp; mark done</button>
+                <button className="btn btn-danger-outline btn-sm" disabled={busy} onClick={() => respond(s, 'decline')}>✕ Decline</button>
+              </div>
+            )}
+            {s.status === 'accepted' && (
+              <div style={{ marginTop: 8 }}><button className="btn btn-primary btn-sm" disabled={busy} onClick={() => respond(s, 'done')}>✓ Mark done</button></div>
+            )}
+            {s.status === 'awaiting_office' && (
+              <div style={{ marginTop: 8 }}><button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => respond(s, 'withdraw')}>Withdraw request</button></div>
+            )}
+          </div>
+        )
+      })}
+      {adding ? (
+        <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10, marginTop: 4 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+            <label style={{ fontSize: 12, color: '#555' }}>Service<br />
+              <select value={f.service_type} onChange={e => set('service_type', e.target.value)} style={inp}>
+                {ADHOC_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+              </select></label>
+            <label style={{ fontSize: 12, color: '#555' }}>{f.service_type === 'Other' ? 'What is it? *' : 'Details'}<br />
+              <input value={f.description} onChange={e => set('description', e.target.value)} style={{ ...inp, width: 180 }}
+                placeholder={f.service_type === 'Translation' ? 'e.g. report into Spanish' : f.service_type === 'Interpreting' ? 'e.g. IEP meeting' : 'Describe the service'} /></label>
+            <label style={{ fontSize: 12, color: '#555' }}>Your rate *<br />
+              <input value={f.rate} onChange={e => set('rate', e.target.value)} placeholder="$" inputMode="decimal" style={{ ...inp, width: 80 }} /></label>
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, marginTop: 8, cursor: 'pointer' }}>
+            <input type="checkbox" checked={f.done} onChange={e => set('done', e.target.checked)} /> I've already done this
+          </label>
+          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+            <button className="btn btn-primary btn-sm" disabled={busy} onClick={add}>{busy ? 'Sending…' : 'Send to office for approval'}</button>
+            <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <button className="btn btn-secondary btn-sm" onClick={() => { setAdding(true); setMsg(null) }}>+ Add a service</button>
+      )}
+    </div>
   )
 }
 
@@ -635,8 +772,10 @@ function Profile({ contractor }) {
   )
 }
 
-function Earnings({ earnings, assignments, contractor }) {
+function Earnings({ earnings, assignments, services = [], contractor }) {
   const byAssignment = new Map(assignments.map(a => [a.id, a]))
+  const serviceById = new Map(services.map(s => [s.id, s]))
+  const caseOf = caseId => assignments.find(a => a.case_id === caseId)?.Cases
   const pending = earnings.filter(e => e.status !== 'paid').reduce((n, e) => n + Number(e.amount || 0), 0)
   const paid = earnings.filter(e => e.status === 'paid').reduce((n, e) => n + Number(e.amount || 0), 0)
   const submittedAwaitingQa = assignments.filter(a => a.submitted_at && !earnings.some(e => e.assignment_id === a.id))
@@ -658,11 +797,13 @@ function Earnings({ earnings, assignments, contractor }) {
               {earnings.length === 0 && <tr><td colSpan={7} style={{ color: '#888' }}>No approved earnings yet. Earnings appear after your submitted reports pass review.</td></tr>}
               {earnings.map(e => {
                 const a = byAssignment.get(e.assignment_id)
+                const sv = e.adhoc_service_id ? serviceById.get(e.adhoc_service_id) : null
+                const cs = sv ? caseOf(sv.case_id) : a?.Cases
                 return (
                   <tr key={e.id}>
-                    <td>{a?.Cases?.case_number || '—'}</td>
-                    <td>{a?.Cases?.Student_name || '—'}</td>
-                    <td>{a?.eval_type || '—'}</td>
+                    <td>{cs?.case_number || '—'}</td>
+                    <td>{cs?.Student_name || '—'}</td>
+                    <td>{sv ? `${adhocLabel(sv)} (ad-hoc)` : (a?.eval_type || '—')}</td>
                     <td>{fmtDate(e.billable_date)}</td>
                     <td style={{ fontWeight: 700 }}>${Number(e.amount || 0).toLocaleString()}</td>
                     <td><Badge status={e.status} /></td>

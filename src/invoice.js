@@ -30,7 +30,7 @@ function fmtEvalType(evalType, language) {
 }
 
 function fmtMoney(n) {
-  return `$${n.toLocaleString('en-US')}.00`
+  return `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
 function esc(s) {
@@ -41,14 +41,16 @@ function invoiceHtml(data) {
   const today = new Date()
   const invoiceDate = `${today.getMonth() + 1}/${today.getDate()}/${today.getFullYear()}`
   const rate = Number(data.rate) || RATE_PER_EVAL
-  const total = data.lineItems.length * rate
+  // Evaluations bill at the language rate; ad-hoc services (label + amount) at their own amount.
+  const amountOf = item => (item.amount != null ? Number(item.amount) || 0 : rate)
+  const total = data.lineItems.reduce((n, item) => n + amountOf(item), 0)
 
   const rows = data.lineItems.map((item, i) => {
     const last = i === data.lineItems.length - 1
     return `<tr>
       <td class=cell>${fmtDate(item.dateOfService)}</td>
-      <td class=cell>${esc(fmtEvalType(item.evalType, data.language))}</td>
-      <td class="cell rt">$${rate}</td>
+      <td class=cell>${esc(item.label || fmtEvalType(item.evalType, data.language))}</td>
+      <td class="cell rt">$${amountOf(item).toLocaleString('en-US', { maximumFractionDigits: 2 })}</td>
       <td class="cell rt"${last ? ' style="font-weight:bold"' : ''}>${last ? fmtMoney(total) : ''}</td>
     </tr>`
   }).join('')
